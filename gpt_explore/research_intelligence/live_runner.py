@@ -1,0 +1,577 @@
+"""CLI and reusable runner connecting ChromaDB + OpenAlex retrieval to LLM assessments."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sys
+from typing import Any
+
+from .agent_nodes import assess_all_llm
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = BASE_DIR / "scripts"
+VECTOR_DB_DIR = BASE_DIR / "storage" / "vector_db"
+REPORTS_DIR = BASE_DIR / "storage" / "reports"
+
+PREFERRED_COLLECTION = "ai_ml_papers_v2"
+FALLBACK_COLLECTION = "ai_ml_papers"
+
+# Lazy module-level singletons to avoid reloading heavy models on repeat API requests.
+_EMBEDDING_SERVICE: Any = None
+_CHROMA_CLIENT: Any = None
+_VECTOR_SERVICE: Any = None
+
+
+def _get_embedding_service() -> Any:
+    global _EMBEDDING_SERVICE
+    if _EMBEDDING_SERVICE is None:
+        scripts_path = str(SCRIPTS_DIR)
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from embedding_service import EmbeddingService
+
+        _EMBEDDING_SERVICE = EmbeddingService()
+    return _EMBEDDING_SERVICE
+
+
+def _get_chroma_client(db_dir: Path = VECTOR_DB_DIR) -> Any:
+    global _CHROMA_CLIENT
+    if _CHROMA_CLIENT is None:
+        import chromadb
+
+        _CHROMA_CLIENT = chromadb.PersistentClient(path=str(db_dir))
+    return _CHROMA_CLIENT
+
+
+def _get_vector_service(db_dir: Path = VECTOR_DB_DIR) -> Any:
+    global _VECTOR_SERVICE
+    if _VECTOR_SERVICE is None:
+        scripts_path = str(SCRIPTS_DIR)
+        if scripts_path not in sys.path:
+            sys.path.insert(0, scripts_path)
+        from vector_service import VectorService
+
+        _VECTOR_SERVICE = VectorService(str(db_dir))
+    return _VECTOR_SERVICE
+
+
+def _list_collection_names(db_dir: Path) -> list[str]:
+    """Return existing ChromaDB collection names at ``db_dir``."""
+    import chromadb
+
+    client = chromadb.PersistentClient(path=str(db_dir))
+    collections = client.list_collections()
+    names: list[str] = []
+    for col in collections:
+        name = getattr(col, "name", col)
+        if isinstance(name, str):
+            names.append(name)
+    return names
+
+
+def resolve_collection_name(
+    requested: str | None = None,
+    db_dir: Path = VECTOR_DB_DIR,
+) -> str:
+    """Resolve the active ChromaDB collection with v2 -> v1 fallback."""
+    if requested and requested.strip():
+        return requested.strip()
+
+    if not db_dir.exists():
+        return FALLBACK_COLLECTION
+
+    try:
+        names = _list_collection_names(db_dir)
+    except Exception:
+        return FALLBACK_COLLECTION
+
+    if PREFERRED_COLLECTION in names:
+        return PREFERRED_COLLECTION
+    return FALLBACK_COLLECTION
+
+
+def retrieve_chromadb_evidence(
+    idea: str,
+    top_k: int = 8,
+    collection: str | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve top-K relevant paper chunks from the local ChromaDB index."""
+    if not VECTOR_DB_DIR.exists():
+        print(f"[warn] ChromaDB directory not found at {VECTOR_DB_DIR}; skipping local retrieval.")
+        return []
+
+    scripts_path = str(SCRIPTS_DIR)
+    if scripts_path not in sys.path:
+        sys.path.insert(0, scripts_path)
+
+    from embedding_service import EmbeddingService
+    import chromadb
+
+    active_collection = resolve_collection_name(collection, db_dir=VECTOR_DB_DIR)
+    print(f"[info] Using ChromaDB collection: {active_collection}")
+
+    embedding_service = _get_embedding_service()
+    if active_collection == FALLBACK_COLLECTION:
+        chroma_collection = _get_vector_service(VECTOR_DB_DIR).collection
+    else:
+        client = _get_chroma_client(VECTOR_DB_DIR)
+        chroma_collection = client.get_or_create_collection(
+            name=active_collection,
+            metadata={"hnsw:space": "cosine"},
+        )
+
+    query_embedding = embedding_service.encode(idea)
+    results = chroma_collection.query(
+        query_embeddings=[query_embedding],
+        n_results=top_k,
+    )
+
+    documents = (results.get("documents") or [[]])[0]
+    metadatas = (results.get("metadatas") or [[]])[0]
+    distances = (results.get("distances") or [[]])[0]
+
+    evidence: list[dict[str, Any]] = []
+    for doc, meta, dist in zip(documents, metadatas, distances):
+        meta = meta or {}
+        paper_id = str(meta.get("paper_id") or "").strip()
+        if not paper_id:
+            continue
+        page_raw = meta.get("page")
+        page = int(page_raw) if isinstance(page_raw, (int, float)) else None
+        evidence.append(
+            {
+                "paper_id": paper_id,
+                "page": page,
+                "chunk_id": meta.get("chunk_id"),
+                "section": meta.get("section"),
+                "source": "chromadb",
+                "similarity": round((1.0 - float(dist)) * 100.0, 2),
+                "text": doc,
+            }
+        )
+    return evidence
+
+
+def _reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
+    """Reconstruct plain-text abstract from OpenAlex abstract_inverted_index."""
+    if not inverted_index:
+        return ""
+    positions: dict[int, str] = {}
+    for word, indices in inverted_index.items():
+        for idx in indices:
+            positions[idx] = word
+    return " ".join(positions[i] for i in sorted(positions))
+
+
+def retrieve_openalex_evidence(idea: str, max_results: int = 5) -> list[dict[str, Any]]:
+    """Query the public OpenAlex API for recent related papers (graceful offline fallback)."""
+    try:
+        import requests
+
+        response = requests.get(
+            "https://api.openalex.org/works",
+            params={
+                "search": idea,
+                "per-page": max_results,
+                "sort": "publication_date:desc",
+            },
+            timeout=15,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except Exception as exc:
+        print(f"[warn] OpenAlex lookup skipped ({exc}).")
+        return []
+
+    evidence: list[dict[str, Any]] = []
+    for work in payload.get("results", []):
+        raw_id = str(work.get("id") or "").strip()
+        paper_id = raw_id.rsplit("/", 1)[-1] if raw_id else ""
+        if not paper_id:
+            continue
+        title = str(work.get("title") or "").strip()
+        abstract = _reconstruct_abstract(work.get("abstract_inverted_index"))
+        year = work.get("publication_year")
+        combined_text = f"{title}. {abstract}".strip(". ")
+        if not combined_text:
+            continue
+        evidence.append(
+            {
+                "paper_id": paper_id,
+                "page": None,
+                "title": title,
+                "year": year,
+                "doi": work.get("doi"),
+                "source": "openalex",
+                "text": combined_text,
+            }
+        )
+    return evidence
+
+
+def _to_dict(obj: Any) -> dict[str, Any]:
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    return dict(obj)
+
+
+def _md_escape_cell(text: Any) -> str:
+    return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ").strip()
+
+
+def build_llm_markdown_report(
+    idea: str,
+    provider: str,
+    evidence: list[dict[str, Any]],
+    novelty: Any,
+    feasibility: Any,
+    gaps: Any = None,
+) -> str:
+    """Render a clean, presentation-ready Markdown report from structured LLM assessments."""
+    nov = _to_dict(novelty)
+    fea = _to_dict(feasibility)
+    gap = _to_dict(gaps) if gaps is not None else None
+
+    lines: list[str] = [
+        "# Research Intelligence — Assessment Report",
+        "",
+        "## Executive Summary",
+        "",
+        f"- **Proposed Idea:** {idea}",
+        f"- **LLM Provider:** `{provider}`",
+        f"- **Evidence Items Retrieved:** {len(evidence)}",
+        f"- **Novelty Score:** **{nov['novelty_score']}/10** (`{nov['novelty_tier']}`)",
+        f"- **Feasibility Score:** **{fea['feasibility_score']}/10** (`{fea['overall_feasibility']}`)",
+    ]
+    if gap is not None:
+        lines.append(f"- **Gap Confidence:** `{gap['gap_confidence']}` ({len(gap.get('gaps') or [])} gap(s) identified)")
+    lines.extend(
+        [
+            "",
+            "## Novelty Assessment",
+        "",
+        f"**Core Verdict:** {nov['core_verdict']}",
+        "",
+        "### Overlap Matrix",
+        "",
+        "| Dimension | Severity | Explanation | Citations |",
+        "| --- | --- | --- | --- |",
+    ])
+
+    overlaps = nov.get("overlaps") or []
+    if overlaps:
+        for item in overlaps:
+            cids = ", ".join(f"`{c['paper_id']}`" for c in (item.get("citations") or [])) or "—"
+            lines.append(
+                f"| `{_md_escape_cell(item.get('dimension'))}` "
+                f"| `{_md_escape_cell(item.get('severity'))}` "
+                f"| {_md_escape_cell(item.get('explanation'))} "
+                f"| {cids} |"
+            )
+    else:
+        lines.append("| — | — | No overlaps reported. | — |")
+
+    lines.extend(["", "### Differentiators", ""])
+    differentiators = nov.get("differentiators") or []
+    lines.extend([f"- {d}" for d in differentiators] if differentiators else ["- None identified."])
+
+    lines.extend(["", "### Positioning Suggestions", ""])
+    suggestions = nov.get("positioning_suggestions") or []
+    lines.extend([f"- {s}" for s in suggestions] if suggestions else ["- None provided."])
+
+    lines.extend(["", "### Unverified Claims", ""])
+    unverified = nov.get("unverified_claims") or []
+    lines.extend([f"- {u}" for u in unverified] if unverified else ["- None flagged."])
+
+    lines.extend(
+        [
+            "",
+            "## Feasibility Assessment",
+            "",
+            f"- **Overall Verdict:** `{fea['overall_feasibility']}`",
+            f"- **Estimated Compute:** {fea['estimated_compute']}",
+            "",
+            "### Missing Specifications",
+            "",
+        ]
+    )
+    missing = fea.get("missing_specifications") or []
+    lines.extend([f"- {m}" for m in missing] if missing else ["- None identified."])
+
+    lines.extend(
+        [
+            "",
+            "### Feasibility Factors",
+            "",
+            "| Factor | Rating | Reasoning | Mitigation |",
+            "| --- | --- | --- | --- |",
+        ]
+    )
+    factors = fea.get("factors") or []
+    if factors:
+        for f in factors:
+            lines.append(
+                f"| `{_md_escape_cell(f.get('factor'))}` "
+                f"| `{_md_escape_cell(f.get('rating'))}` "
+                f"| {_md_escape_cell(f.get('reasoning'))} "
+                f"| {_md_escape_cell(f.get('mitigation'))} |"
+            )
+    else:
+        lines.append("| — | — | No factors reported. | — |")
+
+    lines.extend(["", "### MVP Roadmap", ""])
+    roadmap = fea.get("mvp_roadmap") or []
+    lines.extend([f"{i}. {step}" for i, step in enumerate(roadmap, start=1)] if roadmap else ["- None provided."])
+
+    if gap is not None:
+        lines.extend(
+            [
+                "",
+                "## Research Gaps",
+                "",
+                f"- **Gap Confidence:** `{gap['gap_confidence']}`",
+                f"- **Summary:** {gap['summary']}",
+                "",
+                "| Gap Type | Severity | Title | Description | Suggested Direction | Citations |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        gap_items = gap.get("gaps") or []
+        if gap_items:
+            for g in gap_items:
+                cids = ", ".join(f"`{c['paper_id']}`" for c in (g.get("citations") or [])) or "—"
+                lines.append(
+                    f"| `{_md_escape_cell(g.get('gap_type'))}` "
+                    f"| `{_md_escape_cell(g.get('severity'))}` "
+                    f"| {_md_escape_cell(g.get('title'))} "
+                    f"| {_md_escape_cell(g.get('description'))} "
+                    f"| {_md_escape_cell(g.get('suggested_direction'))} "
+                    f"| {cids} |"
+                )
+        else:
+            lines.append("| — | — | — | No evidence-grounded gaps identified. | — | — |")
+
+        lines.extend(["", "### Corpus Blind Spots", ""])
+        blind_spots = gap.get("corpus_blind_spots") or []
+        lines.extend([f"- {b}" for b in blind_spots] if blind_spots else ["- None noted."])
+
+    # Collect all verified grounded citations for the appendix.
+    collected_citations: list[dict[str, Any]] = []
+    seen_citations: set[tuple[str, Any, str]] = set()
+
+    for item in overlaps:
+        for c in item.get("citations") or []:
+            key = (str(c.get("paper_id")), c.get("page"), str(c.get("evidence")))
+            if key not in seen_citations:
+                seen_citations.add(key)
+                collected_citations.append(c)
+
+    for c in fea.get("corpus_alignment_notes") or []:
+        key = (str(c.get("paper_id")), c.get("page"), str(c.get("evidence")))
+        if key not in seen_citations:
+            seen_citations.add(key)
+            collected_citations.append(c)
+
+    if gap is not None:
+        for g in gap.get("gaps") or []:
+            for c in g.get("citations") or []:
+                key = (str(c.get("paper_id")), c.get("page"), str(c.get("evidence")))
+                if key not in seen_citations:
+                    seen_citations.add(key)
+                    collected_citations.append(c)
+
+    lines.extend(
+        [
+            "",
+            "## Grounded Citations Appendix",
+            "",
+            "| Paper ID | Page | Evidence |",
+            "| --- | --- | --- |",
+        ]
+    )
+    if collected_citations:
+        for c in collected_citations:
+            page_str = str(c["page"]) if c.get("page") is not None else "N/A"
+            lines.append(
+                f"| `{_md_escape_cell(c.get('paper_id'))}` "
+                f"| {page_str} "
+                f"| {_md_escape_cell(c.get('evidence'))} |"
+            )
+    else:
+        lines.append("| — | — | No verified citations recorded. |")
+
+    return "\n".join(lines) + "\n"
+
+
+def run_assessment(
+    idea: str,
+    top_k: int = 8,
+    provider: str | None = None,
+    collection: str | None = None,
+    use_openalex: bool = True,
+) -> dict[str, Any]:
+    """Run retrieval + LLM novelty/feasibility assessments and return structured output + Markdown."""
+    provider_label = provider or os.getenv("LLM_PROVIDER") or "gemini"
+    active_collection = resolve_collection_name(collection, db_dir=VECTOR_DB_DIR)
+
+    local_evidence = retrieve_chromadb_evidence(idea, top_k=top_k, collection=active_collection)
+    external_evidence = retrieve_openalex_evidence(idea, max_results=5) if use_openalex else []
+    combined_evidence = local_evidence + external_evidence
+
+    print(
+        f"[info] Retrieved {len(local_evidence)} ChromaDB chunk(s) "
+        f"from '{active_collection}' and {len(external_evidence)} OpenAlex paper(s)."
+    )
+
+    combined = assess_all_llm(idea, combined_evidence, provider=provider)
+
+    novelty_dict = combined.novelty.model_dump()
+    feasibility_dict = combined.feasibility.model_dump()
+    gaps_dict = combined.gaps.model_dump()
+    markdown_report = build_llm_markdown_report(
+        idea=idea,
+        provider=provider_label,
+        evidence=combined_evidence,
+        novelty=novelty_dict,
+        feasibility=feasibility_dict,
+        gaps=gaps_dict,
+    )
+
+    return {
+        "idea": idea,
+        "provider": provider_label,
+        "active_collection": active_collection,
+        "retrieved_evidence": combined_evidence,
+        "novelty_assessment": novelty_dict,
+        "feasibility_assessment": feasibility_dict,
+        "gaps": gaps_dict,
+        "markdown_report": markdown_report,
+    }
+
+
+def _print_summary(payload: dict[str, Any]) -> None:
+    novelty = payload["novelty_assessment"]
+    feasibility = payload["feasibility_assessment"]
+
+    print("\n" + "=" * 72)
+    print("RESEARCH INTELLIGENCE — LLM ASSESSMENT SUMMARY")
+    print("=" * 72)
+    print(f"Idea: {payload['idea']}")
+    print(
+        f"Provider: {payload['provider']} | Collection: {payload['active_collection']} "
+        f"| Evidence items: {len(payload['retrieved_evidence'])}"
+    )
+
+    print("\n--- NOVELTY ASSESSMENT ---")
+    print(f"Score: {novelty['novelty_score']}/10 | Tier: {novelty['novelty_tier']}")
+    print(f"Verdict: {novelty['core_verdict']}")
+    if novelty["overlaps"]:
+        print("Overlaps:")
+        for item in novelty["overlaps"]:
+            cids = ", ".join(c["paper_id"] for c in item["citations"]) or "none"
+            print(f"  - [{item['dimension']}] ({item['severity']}) {item['explanation']} [citations: {cids}]")
+    if novelty["differentiators"]:
+        print("Differentiators:")
+        for d in novelty["differentiators"]:
+            print(f"  - {d}")
+    if novelty["positioning_suggestions"]:
+        print("Positioning Suggestions:")
+        for s in novelty["positioning_suggestions"]:
+            print(f"  - {s}")
+    if novelty["unverified_claims"]:
+        print("Unverified Claims:")
+        for u in novelty["unverified_claims"]:
+            print(f"  - {u}")
+
+    print("\n--- FEASIBILITY ASSESSMENT ---")
+    print(f"Score: {feasibility['feasibility_score']}/10 | Overall: {feasibility['overall_feasibility']}")
+    print(f"Estimated Compute: {feasibility['estimated_compute']}")
+    if feasibility["missing_specifications"]:
+        print("Missing Specifications:")
+        for m in feasibility["missing_specifications"]:
+            print(f"  - {m}")
+    if feasibility["factors"]:
+        print("Factors:")
+        for f in feasibility["factors"]:
+            print(f"  - [{f['factor']}] ({f['rating']}) {f['reasoning']} | Mitigation: {f['mitigation']}")
+    if feasibility["mvp_roadmap"]:
+        print("MVP Roadmap:")
+        for step in feasibility["mvp_roadmap"]:
+            print(f"  - {step}")
+    if feasibility["corpus_alignment_notes"]:
+        print("Corpus Alignment Notes:")
+        for note in feasibility["corpus_alignment_notes"]:
+            print(f"  - [{note['paper_id']}] {note['evidence']}")
+
+    gaps = payload.get("gaps")
+    if gaps:
+        print("\n--- RESEARCH GAPS ---")
+        print(f"Confidence: {gaps['gap_confidence']} | Summary: {gaps['summary']}")
+        for g in gaps.get("gaps") or []:
+            cids = ", ".join(c["paper_id"] for c in (g.get("citations") or [])) or "none"
+            print(f"  - [{g['gap_type']}] ({g['severity']}) {g['title']}: {g['description']} [citations: {cids}]")
+        if gaps.get("corpus_blind_spots"):
+            print("Corpus Blind Spots:")
+            for b in gaps["corpus_blind_spots"]:
+                print(f"  - {b}")
+    print("=" * 72)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run LLM-backed novelty and feasibility assessment on a research idea."
+    )
+    parser.add_argument("--idea", required=True, help="Proposed research idea text.")
+    parser.add_argument("--top-k", type=int, default=8, help="Number of ChromaDB chunks to retrieve.")
+    parser.add_argument(
+        "--provider",
+        choices=["gemini", "groq", "ollama"],
+        default=None,
+        help="LLM provider override (defaults to LLM_PROVIDER env var or 'gemini').",
+    )
+    parser.add_argument(
+        "--collection",
+        default=None,
+        help="ChromaDB collection override (defaults to ai_ml_papers_v2 if present, else ai_ml_papers).",
+    )
+    parser.add_argument(
+        "--no-openalex",
+        action="store_true",
+        help="Skip external OpenAlex lookup and use ChromaDB evidence only.",
+    )
+    parser.add_argument(
+        "--save",
+        action="store_true",
+        help="Save both JSON and Markdown reports under storage/reports/.",
+    )
+    args = parser.parse_args(argv)
+
+    payload = run_assessment(
+        idea=args.idea,
+        top_k=args.top_k,
+        provider=args.provider,
+        collection=args.collection,
+        use_openalex=not args.no_openalex,
+    )
+
+    _print_summary(payload)
+
+    if args.save:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        json_path = REPORTS_DIR / f"ri_assessment_{stamp}.json"
+        md_path = REPORTS_DIR / f"ri_assessment_{stamp}.md"
+        json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        md_path.write_text(payload["markdown_report"], encoding="utf-8")
+        print(f"\n[saved] {json_path}")
+        print(f"[saved] {md_path}")
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
