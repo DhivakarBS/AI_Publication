@@ -18,3 +18,7 @@ gpt_explore/dataset/extracted_text/
 
 # Generated vector database
 gpt_explore/storage/vector_db/
+# Research Paper Discovery module
+research_paper_discovery/data/papers/
+research_paper_discovery/~$*
+research_paper_discovery/*.tmp
