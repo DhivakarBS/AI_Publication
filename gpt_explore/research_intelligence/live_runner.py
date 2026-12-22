@@ -11,6 +11,14 @@ import sys
 from typing import Any
 
 from .agent_nodes import assess_all_llm
+from .report_builder import render_comparison_matrix
+from .retrieval_engine import (
+    RetrievalCache,
+    bm25_search,
+    diversify_evidence,
+    reciprocal_rank_fusion,
+    rerank_evidence,
+)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = BASE_DIR / "scripts"
@@ -24,6 +32,7 @@ FALLBACK_COLLECTION = "ai_ml_papers"
 _EMBEDDING_SERVICE: Any = None
 _CHROMA_CLIENT: Any = None
 _VECTOR_SERVICE: Any = None
+_RETRIEVAL_CACHE = RetrievalCache()
 
 
 def _get_embedding_service() -> Any:
@@ -168,7 +177,11 @@ def _reconstruct_abstract(inverted_index: dict[str, list[int]] | None) -> str:
 
 
 def retrieve_openalex_evidence(idea: str, max_results: int = 5) -> list[dict[str, Any]]:
-    """Query the public OpenAlex API for recent related papers (graceful offline fallback)."""
+    """Query the public OpenAlex API with a 24h TTL cache and graceful offline fallback."""
+    cached = _RETRIEVAL_CACHE.get("openalex", idea, max_results)
+    if cached is not None:
+        return cached
+
     try:
         import requests
 
@@ -210,6 +223,8 @@ def retrieve_openalex_evidence(idea: str, max_results: int = 5) -> list[dict[str
                 "text": combined_text,
             }
         )
+    if evidence:
+        _RETRIEVAL_CACHE.set("openalex", idea, max_results, evidence)
     return evidence
 
 
@@ -223,6 +238,14 @@ def _md_escape_cell(text: Any) -> str:
     return str(text if text is not None else "").replace("|", "\\|").replace("\n", " ").strip()
 
 
+def _fmt_citation_badge(cit: dict[str, Any]) -> str:
+    pid = cit.get("paper_id") or "unknown"
+    stance = str(cit.get("stance") or "").strip().lower()
+    if stance in {"supports", "contrasts", "mentions"}:
+        return f"`{pid}` [{stance}]"
+    return f"`{pid}`"
+
+
 def build_llm_markdown_report(
     idea: str,
     provider: str,
@@ -230,6 +253,7 @@ def build_llm_markdown_report(
     novelty: Any,
     feasibility: Any,
     gaps: Any = None,
+    comparison_matrix: list[dict[str, Any]] | None = None,
 ) -> str:
     """Render a clean, presentation-ready Markdown report from structured LLM assessments."""
     nov = _to_dict(novelty)
@@ -265,7 +289,7 @@ def build_llm_markdown_report(
     overlaps = nov.get("overlaps") or []
     if overlaps:
         for item in overlaps:
-            cids = ", ".join(f"`{c['paper_id']}`" for c in (item.get("citations") or [])) or "—"
+            cids = ", ".join(_fmt_citation_badge(c) for c in (item.get("citations") or [])) or "—"
             lines.append(
                 f"| `{_md_escape_cell(item.get('dimension'))}` "
                 f"| `{_md_escape_cell(item.get('severity'))}` "
@@ -343,7 +367,7 @@ def build_llm_markdown_report(
         gap_items = gap.get("gaps") or []
         if gap_items:
             for g in gap_items:
-                cids = ", ".join(f"`{c['paper_id']}`" for c in (g.get("citations") or [])) or "—"
+                cids = ", ".join(_fmt_citation_badge(c) for c in (g.get("citations") or [])) or "—"
                 lines.append(
                     f"| `{_md_escape_cell(g.get('gap_type'))}` "
                     f"| `{_md_escape_cell(g.get('severity'))}` "
@@ -384,47 +408,61 @@ def build_llm_markdown_report(
                     seen_citations.add(key)
                     collected_citations.append(c)
 
+    if comparison_matrix:
+        lines.extend(["", "## Paper Comparison Matrix", ""])
+        lines.extend(render_comparison_matrix(comparison_matrix))
+
     lines.extend(
         [
             "",
             "## Grounded Citations Appendix",
             "",
-            "| Paper ID | Page | Evidence |",
-            "| --- | --- | --- |",
+            "| Paper ID | Page | Stance | Evidence |",
+            "| --- | --- | --- | --- |",
         ]
     )
     if collected_citations:
         for c in collected_citations:
             page_str = str(c["page"]) if c.get("page") is not None else "N/A"
+            stance_str = str(c.get("stance") or "mentions")
             lines.append(
                 f"| `{_md_escape_cell(c.get('paper_id'))}` "
                 f"| {page_str} "
+                f"| `{_md_escape_cell(stance_str)}` "
                 f"| {_md_escape_cell(c.get('evidence'))} |"
             )
     else:
-        lines.append("| — | — | No verified citations recorded. |")
+        lines.append("| — | — | — | No verified citations recorded. |")
 
     return "\n".join(lines) + "\n"
 
 
 def run_assessment(
     idea: str,
-    top_k: int = 8,
+    top_k: int = 15,
     provider: str | None = None,
     collection: str | None = None,
     use_openalex: bool = True,
+    max_per_paper: int = 2,
 ) -> dict[str, Any]:
-    """Run retrieval + LLM novelty/feasibility assessments and return structured output + Markdown."""
+    """Run hybrid retrieval (RRF + optional rerank + diversity cap) + single-call LLM assessment."""
     provider_label = provider or os.getenv("LLM_PROVIDER") or "gemini"
     active_collection = resolve_collection_name(collection, db_dir=VECTOR_DB_DIR)
+    candidate_k = max(top_k * 2, 25)
 
-    local_evidence = retrieve_chromadb_evidence(idea, top_k=top_k, collection=active_collection)
+    local_evidence = retrieve_chromadb_evidence(idea, top_k=candidate_k, collection=active_collection)
     external_evidence = retrieve_openalex_evidence(idea, max_results=5) if use_openalex else []
-    combined_evidence = local_evidence + external_evidence
+    dense_candidates = local_evidence + external_evidence
+
+    bm25_hits = bm25_search(idea, dense_candidates, top_k=len(dense_candidates))
+    fused = reciprocal_rank_fusion(dense_candidates, bm25_hits)
+    reranked = rerank_evidence(idea, fused, top_n=candidate_k)
+    combined_evidence = diversify_evidence(reranked, top_k=top_k, max_per_paper=max_per_paper)
 
     print(
-        f"[info] Retrieved {len(local_evidence)} ChromaDB chunk(s) "
-        f"from '{active_collection}' and {len(external_evidence)} OpenAlex paper(s)."
+        f"[info] Retrieved {len(local_evidence)} ChromaDB candidate(s) "
+        f"from '{active_collection}' + {len(external_evidence)} OpenAlex paper(s) "
+        f"-> kept {len(combined_evidence)} diversified evidence item(s) (max_per_paper={max_per_paper})."
     )
 
     combined = assess_all_llm(idea, combined_evidence, provider=provider)
@@ -432,6 +470,7 @@ def run_assessment(
     novelty_dict = combined.novelty.model_dump()
     feasibility_dict = combined.feasibility.model_dump()
     gaps_dict = combined.gaps.model_dump()
+    matrix_rows = list(combined.comparison_matrix or [])
     markdown_report = build_llm_markdown_report(
         idea=idea,
         provider=provider_label,
@@ -439,6 +478,7 @@ def run_assessment(
         novelty=novelty_dict,
         feasibility=feasibility_dict,
         gaps=gaps_dict,
+        comparison_matrix=matrix_rows,
     )
 
     return {
@@ -449,6 +489,7 @@ def run_assessment(
         "novelty_assessment": novelty_dict,
         "feasibility_assessment": feasibility_dict,
         "gaps": gaps_dict,
+        "comparison_matrix": matrix_rows,
         "markdown_report": markdown_report,
     }
 
@@ -526,7 +567,8 @@ def main(argv: list[str] | None = None) -> int:
         description="Run LLM-backed novelty and feasibility assessment on a research idea."
     )
     parser.add_argument("--idea", required=True, help="Proposed research idea text.")
-    parser.add_argument("--top-k", type=int, default=8, help="Number of ChromaDB chunks to retrieve.")
+    parser.add_argument("--top-k", type=int, default=15, help="Number of diversified evidence items to keep.")
+    parser.add_argument("--max-per-paper", type=int, default=2, help="Maximum chunks retained per paper_id.")
     parser.add_argument(
         "--provider",
         choices=["gemini", "groq", "ollama"],
@@ -556,6 +598,7 @@ def main(argv: list[str] | None = None) -> int:
         provider=args.provider,
         collection=args.collection,
         use_openalex=not args.no_openalex,
+        max_per_paper=args.max_per_paper,
     )
 
     _print_summary(payload)

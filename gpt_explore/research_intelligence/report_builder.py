@@ -7,12 +7,50 @@ pages, and sections while clearly distinguishing observations from potential gap
 from typing import Any, Dict, List
 
 
+def _fmt_stance_badge(item: Dict[str, Any]) -> str:
+    stance = str(item.get("stance") or "mentions").strip().lower()
+    if stance not in {"supports", "contrasts", "mentions"}:
+        stance = "mentions"
+    return f"[{stance}]"
+
+
 def _fmt_provenance(item: Dict[str, Any]) -> str:
     pid = item.get("paper_id") or "unknown"
     page = item.get("page")
     page_str = f"p.{page}" if page is not None else "p.?"
     section = item.get("section") or "unknown"
-    return f"`{pid}` ({page_str}, {section})"
+    stance_badge = f" {_fmt_stance_badge(item)}" if item.get("stance") else ""
+    return f"`{pid}` ({page_str}, {section}){stance_badge}"
+
+
+def _md_cell(value: Any) -> str:
+    return str(value if value is not None else "N/A").replace("|", "\\|").replace("\n", " ").strip() or "N/A"
+
+
+def render_comparison_matrix(comparison_matrix: List[Dict[str, Any]]) -> List[str]:
+    """Render an Elicit-style structured comparison matrix as Markdown table lines."""
+    lines: List[str] = [
+        "### Paper Comparison Matrix",
+        "",
+        "| Paper ID | Year | Method | Dataset | Metric | Limitation | Overlap Level |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    rows = [r for r in (comparison_matrix or []) if isinstance(r, dict)]
+    if not rows:
+        lines.append("| — | — | — | — | — | No comparison rows provided. | — |")
+    else:
+        for r in rows:
+            lines.append(
+                f"| `{_md_cell(r.get('paper_id'))}` "
+                f"| {_md_cell(r.get('year'))} "
+                f"| {_md_cell(r.get('method'))} "
+                f"| {_md_cell(r.get('dataset'))} "
+                f"| {_md_cell(r.get('metric'))} "
+                f"| {_md_cell(r.get('limitation'))} "
+                f"| {_md_cell(r.get('overlap_level'))} |"
+            )
+    lines.append("")
+    return lines
 
 
 def _render_themes(lines: List[str], heading: str, themes: List[Dict[str, Any]]) -> None:
@@ -165,6 +203,10 @@ def build_research_report(pipeline_result: Dict[str, Any]) -> str:
     lines.append("")
 
     # 6. Caveats & Suggested Research Directions
+    comparison_matrix = pipeline_result.get("comparison_matrix")
+    if isinstance(comparison_matrix, list) and comparison_matrix:
+        lines.extend(render_comparison_matrix(comparison_matrix))
+
     lines.append("## 6. Caveats & Suggested Research Directions")
     caveats: List[str] = []
     if comp.get("caveat"):

@@ -52,17 +52,21 @@ Rules you MUST follow:
 """
 
 COMBINED_SYSTEM_PROMPT = """\
-You are a senior NeurIPS/ICML Area Chair and ML systems engineer performing ONE comprehensive, evidence-grounded assessment of a PROPOSED_IDEA against RETRIEVED_EVIDENCE across three dimensions:
+STATIC RUBRIC & OUTPUT CONTRACT (cacheable prefix — apply consistently to every request):
+You are a senior NeurIPS/ICML Area Chair and ML systems engineer performing ONE comprehensive, evidence-grounded assessment of a PROPOSED_IDEA against RETRIEVED_EVIDENCE across four outputs:
 1. `novelty` (NoveltyAssessment)
 2. `feasibility` (FeasibilityAssessment)
 3. `gaps` (GapAssessment)
+4. `comparison_matrix` (list of paper comparison dicts)
 
-Rules you MUST follow for ALL sections:
+Strict grounding rules for ALL outputs:
 - Cite ONLY exact `paper_id` values present in RETRIEVED_EVIDENCE. Never invent, abbreviate, or modify any `paper_id`.
 - Use `page: null` when a retrieved evidence item does not specify a page number.
+- On every GroundedCitation, set Scite-style `stance` to one of: "supports" (reinforces/validates idea or feasibility), "contrasts" (directly conflicts, contradicts, or already solves the idea), or "mentions" (provides neutral context). Include a concise `stance_reason`.
 - For `novelty`: evaluate overlap separately across "problem", "method", "dataset", and "evaluation"; never conflate distinct short technical terms (e.g., "Q-learning" vs "machine learning"); put unverified claims in `unverified_claims`.
 - For `feasibility`: judge the PROPOSED_IDEA itself (NOT the reference papers); if vague (missing method, dataset, or metric), set `overall_feasibility="insufficient_detail"` and list missing items in `missing_specifications`; penalize unrealistic compute/private-data demands and suggest concrete mitigations (e.g., LoRA/QLoRA, public benchmarks).
 - For `gaps`: identify only evidence-backed gaps ("recurring_limitation", "missing_evaluation", "unexplored_combination", "compute_or_data_gap", "open_future_work"); NEVER claim a confirmed field-wide gap without evidence — put uncovered areas in `corpus_blind_spots`.
+- For `comparison_matrix`: include one row per key retrieved paper using exact keys: `paper_id`, `year`, `method`, `dataset`, `metric`, `limitation`, `overlap_level`. Use "N/A" when a field is not stated in RETRIEVED_EVIDENCE.
 """
 
 
@@ -233,10 +237,17 @@ def assess_all_llm(
         provider=provider,
     )
 
+    filtered_matrix = [
+        row
+        for row in (combined.comparison_matrix or [])
+        if isinstance(row, dict) and str(row.get("paper_id") or "").strip() in valid_paper_ids
+    ]
+
     return combined.model_copy(
         update={
             "novelty": _filter_novelty_citations(combined.novelty, valid_paper_ids),
             "feasibility": _filter_feasibility_citations(combined.feasibility, valid_paper_ids),
             "gaps": _filter_gaps_citations(combined.gaps, valid_paper_ids),
+            "comparison_matrix": filtered_matrix,
         }
     )

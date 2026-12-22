@@ -4,4 +4,7 @@ langchain-groq
 requests
 fastapi
 uvicorn
+pymupdf
+# optional: rank-bm25
+# optional: sentence-transformers
 # optional: langchain-ollama

@@ -22,6 +22,14 @@ class GroundedCitation(BaseModel):
         min_length=1,
         description="Short supporting quote or faithful factual paraphrase from that paper.",
     )
+    stance: Literal["supports", "contrasts", "mentions"] = Field(
+        default="mentions",
+        description="Scite-style evidence stance toward the proposed idea.",
+    )
+    stance_reason: str = Field(
+        default="",
+        description="Brief rationale for the assigned stance label.",
+    )
 
 
 class OverlapItem(BaseModel):
@@ -108,10 +116,17 @@ class GapAssessment(BaseModel):
 
 
 class CombinedResearchAssessment(BaseModel):
-    """Single-call combined assessment covering novelty, feasibility, and research gaps."""
+    """Single-call combined assessment covering novelty, feasibility, research gaps, and comparison matrix."""
 
     model_config = ConfigDict(extra="forbid")
 
     novelty: NoveltyAssessment
     feasibility: FeasibilityAssessment
     gaps: GapAssessment
+    comparison_matrix: list[dict[str, str]] = Field(
+        default_factory=list,
+        description=(
+            "Elicit-style paper comparison rows, each containing: "
+            "paper_id, year, method, dataset, metric, limitation, overlap_level."
+        ),
+    )
