@@ -128,6 +128,45 @@ class TestPdfHighlighter(unittest.TestCase):
         resp = client.get("/papers/UNKNOWN_PAPER_99999/highlighted")
         self.assertEqual(resp.status_code, 404)
 
+    def test_ligature_and_inline_hyphen_wrap_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            in_pdf = Path(tmp) / "lig.pdf"
+            out_pdf = Path(tmp) / "lig_out.pdf"
+            doc = fitz.open()
+            p = doc.new_page()
+            p.insert_text((72, 72), "The exact match predicted tokens must match fine-tuning results.")
+            doc.save(str(in_pdf))
+            doc.close()
+
+            highlights = [
+                {
+                    "category": "novelty",
+                    "page": 1,
+                    # Contains ligature ﬁ + inline hyphen-space split 'pre- dicted'
+                    "evidence": "The exact match pre- dicted tokens must match \ufb01ne-tuning results.",
+                }
+            ]
+            stats = highlight_pdf_evidence(in_pdf, out_pdf, highlights)
+            self.assertEqual(stats["total"], 1)
+            self.assertEqual(stats["matched"], 1)
+            self.assertEqual(stats["missed"], 0)
+            with fitz.open(str(out_pdf)) as out_doc:
+                self.assertEqual(len(list(out_doc[0].annots() or [])), 1)
+
+    def test_extract_highlights_falls_back_to_retrieved_evidence(self) -> None:
+        assessment = {
+            "novelty_assessment": {"overlaps": []},
+            "feasibility_assessment": {"corpus_alignment_notes": []},
+            "gaps": {"gaps": []},
+            "retrieved_evidence": [
+                {"paper_id": "PAPER_055", "page": None, "text": "BERT encoding of a given token."}
+            ],
+        }
+        items = extract_highlights_from_assessment(assessment, "PAPER_055")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["category"], "novelty")
+        self.assertEqual(items[0]["evidence"], "BERT encoding of a given token.")
+
 
 if __name__ == "__main__":
     unittest.main()

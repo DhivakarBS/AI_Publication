@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
+import pymupdf as fitz
 
 from .live_runner import BASE_DIR, REPORTS_DIR, resolve_collection_name, run_assessment
 from .pdf_highlighter import extract_highlights_from_assessment, highlight_pdf_evidence
@@ -63,8 +65,11 @@ def _find_source_pdf(paper_id: str) -> Path | None:
     return None
 
 
-def _load_report(report_id: str | None = None) -> tuple[str, dict[str, Any]]:
-    """Load the specified or latest ``ri_assessment_*.json`` report from storage/reports/."""
+def _load_report(
+    report_id: str | None = None,
+    paper_id: str | None = None,
+) -> tuple[str, Path, dict[str, Any]]:
+    """Load the specified, matching, or latest ``ri_assessment_*.json`` report from storage/reports/."""
     if not REPORTS_DIR.is_dir():
         raise HTTPException(status_code=404, detail="No assessment reports directory found.")
 
@@ -76,14 +81,33 @@ def _load_report(report_id: str | None = None) -> tuple[str, dict[str, Any]]:
         ]
         for path in candidates:
             if path.is_file():
-                return path.stem, json.loads(path.read_text(encoding="utf-8"))
+                return path.stem, path, json.loads(path.read_text(encoding="utf-8-sig"))
         raise HTTPException(status_code=404, detail=f"Report not found: {report_id}")
 
     json_reports = sorted(REPORTS_DIR.glob("ri_assessment_*.json"))
     if not json_reports:
         raise HTTPException(status_code=404, detail="No assessment reports found in storage/reports/.")
+
+    if paper_id:
+        # Prefer the most recent report that actually contains highlights/evidence for paper_id.
+        for path in reversed(json_reports):
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if extract_highlights_from_assessment(data, paper_id):
+                return path.stem, path, data
+
     latest = json_reports[-1]
-    return latest.stem, json.loads(latest.read_text(encoding="utf-8"))
+    return latest.stem, latest, json.loads(latest.read_text(encoding="utf-8-sig"))
+
+
+def _pdf_has_annotations(pdf_path: Path) -> bool:
+    """Return True if ``pdf_path`` exists and contains at least one PDF annotation."""
+    if not pdf_path.is_file():
+        return False
+    try:
+        with fitz.open(str(pdf_path)) as doc:
+            return any(bool(list(page.annots() or [])) for page in doc)
+    except Exception:
+        return False
 
 
 @app.get("/", include_in_schema=False)
@@ -113,7 +137,7 @@ def assess(request: AssessRequest) -> dict[str, Any]:
         )
 
     try:
-        return run_assessment(
+        result = run_assessment(
             idea=idea,
             top_k=request.top_k,
             provider=request.provider,
@@ -125,6 +149,21 @@ def assess(request: AssessRequest) -> dict[str, Any]:
             status_code=502,
             detail=f"Assessment provider error: {exc}",
         ) from exc
+
+    # Persist assessment report so subsequent GET /papers/{paper_id}/highlighted calls find it immediately.
+    try:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        report_id = f"ri_assessment_{stamp}"
+        (REPORTS_DIR / f"{report_id}.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        result["report_id"] = report_id
+    except Exception:
+        pass
+
+    return result
 
 
 @app.get("/papers/{paper_id}/highlighted")
@@ -138,10 +177,15 @@ def get_highlighted_pdf(
     if source_pdf is None:
         raise HTTPException(status_code=404, detail=f"Source PDF not found for paper_id: {safe_paper_id}")
 
-    resolved_report_id, assessment_json = _load_report(report_id)
+    resolved_report_id, report_path, assessment_json = _load_report(report_id, paper_id=safe_paper_id)
     cached_pdf = HIGHLIGHTED_DIR / f"{safe_paper_id}_{resolved_report_id}.pdf"
 
-    if not cached_pdf.is_file():
+    is_stale = (
+        not cached_pdf.is_file()
+        or cached_pdf.stat().st_mtime < report_path.stat().st_mtime
+        or not _pdf_has_annotations(cached_pdf)
+    )
+    if is_stale:
         highlights = extract_highlights_from_assessment(assessment_json, safe_paper_id)
         highlight_pdf_evidence(source_pdf, cached_pdf, highlights)
 

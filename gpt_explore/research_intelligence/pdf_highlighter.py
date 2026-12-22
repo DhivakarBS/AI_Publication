@@ -14,12 +14,37 @@ HIGHLIGHT_COLORS: dict[str, tuple[float, float, float]] = {
     "gap": (1.0, 0.5, 0.5),          # Pink / Red
 }
 
+_LIGATURE_MAP = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\u00ad": "",     # soft hyphen
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+    }
+)
+
+_SEARCH_FLAGS = fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_DEHYPHENATE
+
 
 def _normalize_quote(text: str) -> str:
-    """Collapse line breaks and excessive whitespace for reliable PDF text search."""
-    cleaned = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", str(text or ""))
+    """Normalize ligatures, soft hyphens, curly quotes, line-wrap hyphens, and whitespace."""
+    cleaned = str(text or "").translate(_LIGATURE_MAP)
+    cleaned = re.sub(r"([A-Za-z])-\s*\n\s*([A-Za-z])", r"\1\2", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned.strip()
+
+
+def _dehyphenate_inline(text: str) -> str:
+    """Join inline hyphen-space splits like ``pre- dicted`` -> ``predicted``."""
+    return re.sub(r"([A-Za-z])-\s+([A-Za-z])", r"\1\2", text)
 
 
 def _parse_page_index(raw_page: Any, num_pages: int) -> int | None:
@@ -45,29 +70,67 @@ def _parse_page_index(raw_page: Any, num_pages: int) -> int | None:
     return None
 
 
+def _sliding_window_match(page: fitz.Page, normalized_quote: str) -> list[Any]:
+    """Fallback normalized substring/word-window match against ``page.get_text('text')``."""
+    raw_page_text = page.get_text("text") or ""
+    if not raw_page_text.strip():
+        return []
+
+    norm_page = _dehyphenate_inline(_normalize_quote(raw_page_text)).lower()
+    quote_words = re.findall(r"[a-z0-9]+", _dehyphenate_inline(normalized_quote).lower())
+    if len(quote_words) < 4:
+        return []
+
+    # Try descending word windows from 10 down to 5 words.
+    for win_size in (10, 8, 6, 5):
+        if len(quote_words) < win_size:
+            continue
+        for start in range(0, len(quote_words) - win_size + 1):
+            window = " ".join(quote_words[start : start + win_size])
+            if window in norm_page:
+                quads = page.search_for(window, flags=_SEARCH_FLAGS, quads=True)
+                if quads:
+                    return quads
+                quads = page.search_for(window, quads=True)
+                if quads:
+                    return quads
+    return []
+
+
 def _search_page_for_quote(page: fitz.Page, normalized_quote: str) -> list[Any]:
-    """Search a page with ``quads=True``, retrying with the first 10-12 words if needed."""
+    """Search a page with a multi-step fallback ladder for resilient PDF quote matching."""
     if not normalized_quote:
         return []
 
-    primary = normalized_quote[:180]
-    quads = page.search_for(primary, quads=True)
-    if quads:
-        return quads
+    dehyphenated = _dehyphenate_inline(normalized_quote)
+    candidates: list[str] = []
 
+    # 1. Full quote (up to 180 chars) + inline-dehyphenated form
+    candidates.append(normalized_quote[:180])
+    if dehyphenated != normalized_quote:
+        candidates.append(dehyphenated[:180])
+
+    # 2. First 12 / 10 words
     words = normalized_quote.split()
-    if len(words) > 12:
-        fallback_12 = " ".join(words[:12])
-        quads = page.search_for(fallback_12, quads=True)
+    dehy_words = dehyphenated.split()
+    for n in (12, 10, 8, 6):
+        if len(words) >= n:
+            candidates.append(" ".join(words[:n]))
+        if len(dehy_words) >= n:
+            c = " ".join(dehy_words[:n])
+            if c not in candidates:
+                candidates.append(c)
+
+    for cand in candidates:
+        quads = page.search_for(cand, flags=_SEARCH_FLAGS, quads=True)
         if quads:
             return quads
-    if len(words) > 10:
-        fallback_10 = " ".join(words[:10])
-        quads = page.search_for(fallback_10, quads=True)
+        quads = page.search_for(cand, quads=True)
         if quads:
             return quads
 
-    return []
+    # 3. Normalized sliding-window substring match against extracted page text
+    return _sliding_window_match(page, normalized_quote)
 
 
 def highlight_pdf_evidence(
@@ -113,7 +176,6 @@ def highlight_pdf_evidence(
                     break
 
             if found_page is None and target_idx is not None:
-                # If the hint page missed, scan remaining pages as a fallback.
                 for idx in range(num_pages):
                     if idx == target_idx:
                         continue
@@ -133,7 +195,7 @@ def highlight_pdf_evidence(
             else:
                 missed += 1
 
-        doc.save(str(out_path), garbage=3, deflate=True)
+        doc.save(str(out_path), garbage=4, deflate=True)
 
     return {
         "output_pdf": str(out_path),
@@ -146,8 +208,15 @@ def highlight_pdf_evidence(
 def extract_highlights_from_assessment(
     assessment_json: dict[str, Any],
     paper_id: str,
+    include_retrieved_fallback: bool = True,
 ) -> list[dict[str, Any]]:
-    """Collect novelty, feasibility, and gap highlight entries for ``paper_id`` from an assessment dict."""
+    """Collect novelty, feasibility, and gap highlight entries for ``paper_id`` from an assessment dict.
+
+    Supports both saved report JSON (``novelty_assessment`` / ``feasibility_assessment`` / ``gaps``)
+    and compact ``CombinedResearchAssessment`` JSON (``novelty`` / ``feasibility`` / ``gaps``).
+    When no explicit verdict citation references ``paper_id``, falls back to matching
+    ``retrieved_evidence`` passages so retrieved papers still get highlighted cleanly.
+    """
     target_id = (paper_id or "").strip()
     if not target_id or not isinstance(assessment_json, dict):
         return []
@@ -159,7 +228,7 @@ def extract_highlights_from_assessment(
         cid = str(citation.get("paper_id") or "").strip()
         if cid != target_id:
             return
-        evidence = str(citation.get("evidence") or "").strip()
+        evidence = str(citation.get("evidence") or citation.get("text") or "").strip()
         if not evidence:
             return
         page = citation.get("page")
@@ -200,5 +269,10 @@ def extract_highlights_from_assessment(
         for cit in gap.get("citations") or []:
             if isinstance(cit, dict):
                 _add("gap", cit, ctx)
+
+    if not highlights and include_retrieved_fallback:
+        for ev in assessment_json.get("retrieved_evidence") or []:
+            if isinstance(ev, dict):
+                _add("novelty", ev, "Retrieved corpus passage")
 
     return highlights
