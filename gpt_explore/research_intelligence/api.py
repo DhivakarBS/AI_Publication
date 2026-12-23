@@ -7,9 +7,10 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 import pymupdf as fitz
@@ -151,6 +152,72 @@ def assess(request: AssessRequest) -> dict[str, Any]:
         ) from exc
 
     # Persist assessment report so subsequent GET /papers/{paper_id}/highlighted calls find it immediately.
+    try:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        report_id = f"ri_assessment_{stamp}"
+        (REPORTS_DIR / f"{report_id}.json").write_text(
+            json.dumps(result, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        result["report_id"] = report_id
+    except Exception:
+        pass
+
+    return result
+
+
+@app.post("/assess-pdf")
+async def assess_pdf(
+    file: UploadFile = File(..., description="Research paper PDF file."),
+    idea: str = Form(..., description="Proposed research idea or paper summary text."),
+    top_k: int = Form(15, ge=1, le=50, description="Number of diversified evidence items to keep."),
+    max_per_paper: int = Form(2, ge=1, le=10, description="Maximum evidence chunks retained per paper."),
+    provider: str | None = Form(None, description="Optional LLM provider override ('gemini', 'groq', or 'ollama')."),
+    use_openalex: bool = Form(True, description="Whether to supplement ChromaDB chunks with recent OpenAlex papers."),
+) -> dict[str, Any]:
+    """Run assessment using an uploaded PDF's cached structured facts alongside hybrid retrieval."""
+    cleaned_idea = (idea or "").strip()
+    if not cleaned_idea:
+        raise HTTPException(
+            status_code=400,
+            detail="Field 'idea' must be a non-empty string.",
+        )
+
+    filename = (file.filename or "").strip()
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file must be a PDF (.pdf).",
+        )
+
+    tmp_path: Path | None = None
+    try:
+        content = await file.read()
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+            tmp_file.write(content)
+            tmp_path = Path(tmp_file.name)
+
+        result = run_assessment(
+            idea=cleaned_idea,
+            top_k=top_k,
+            provider=provider,
+            use_openalex=use_openalex,
+            max_per_paper=max_per_paper,
+            pdf_path=str(tmp_path),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"PDF assessment provider error: {exc}",
+        ) from exc
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
     try:
         REPORTS_DIR.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
