@@ -8,9 +8,17 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 from .agent_nodes import assess_all_llm
+from .fact_bridge import (
+    DEFAULT_FACT_CACHE_DIR,
+    collect_novelty_signals,
+    extract_or_load_facts,
+    format_facts_for_prompt,
+    split_models_by_role,
+)
 from .report_builder import render_comparison_matrix
 from .retrieval_engine import (
     RetrievalCache,
@@ -444,12 +452,43 @@ def run_assessment(
     collection: str | None = None,
     use_openalex: bool = True,
     max_per_paper: int = 2,
+    pdf_path: str | None = None,
 ) -> dict[str, Any]:
-    """Run hybrid retrieval (RRF + optional rerank + diversity cap) + single-call LLM assessment."""
+    """Run hybrid retrieval (RRF + optional rerank + diversity cap) + single-call LLM assessment.
+
+    When ``pdf_path`` is supplied, extracts (or loads cached) structured facts via
+    ``extract_or_load_facts()`` and attaches ``paper_facts``, ``model_roles``, and
+    ``novelty_signals`` to the output while staying fully backward-compatible for
+    text-only callers.
+    """
     provider_label = provider or os.getenv("LLM_PROVIDER") or "gemini"
     active_collection = resolve_collection_name(collection, db_dir=VECTOR_DB_DIR)
     candidate_k = max(top_k * 2, 25)
 
+    paper_facts: dict[str, Any] | None = None
+    model_roles: dict[str, list[dict[str, Any]]] | None = None
+    novelty_signals: dict[str, list[dict[str, Any]]] | None = None
+    paper_facts_context = ""
+    if pdf_path:
+        t_facts = time.perf_counter()
+        paper_facts = extract_or_load_facts(
+            pdf_path,
+            provider=provider_label,
+            cache_dir=str(DEFAULT_FACT_CACHE_DIR),
+        )
+        print(f"[timing] extract_or_load_facts: {time.perf_counter() - t_facts:.2f}s")
+        model_roles = split_models_by_role(paper_facts)
+        novelty_signals = collect_novelty_signals(paper_facts)
+        paper_facts_context = format_facts_for_prompt(
+            paper_facts,
+            model_roles=model_roles,
+            novelty_signals=novelty_signals,
+        )
+
+    if not use_openalex:
+        print("[warn] OpenAlex disabled — novelty score reflects local ChromaDB corpus only.")
+
+    t_ret = time.perf_counter()
     local_evidence = retrieve_chromadb_evidence(idea, top_k=candidate_k, collection=active_collection)
     external_evidence = retrieve_openalex_evidence(idea, max_results=5) if use_openalex else []
     dense_candidates = local_evidence + external_evidence
@@ -458,6 +497,7 @@ def run_assessment(
     fused = reciprocal_rank_fusion(dense_candidates, bm25_hits)
     reranked = rerank_evidence(idea, fused, top_n=candidate_k)
     combined_evidence = diversify_evidence(reranked, top_k=top_k, max_per_paper=max_per_paper)
+    print(f"[timing] retrieval: {time.perf_counter() - t_ret:.2f}s")
 
     print(
         f"[info] Retrieved {len(local_evidence)} ChromaDB candidate(s) "
@@ -465,7 +505,14 @@ def run_assessment(
         f"-> kept {len(combined_evidence)} diversified evidence item(s) (max_per_paper={max_per_paper})."
     )
 
-    combined = assess_all_llm(idea, combined_evidence, provider=provider)
+    t_llm = time.perf_counter()
+    combined = assess_all_llm(
+        idea,
+        combined_evidence,
+        provider=provider,
+        paper_facts_context=paper_facts_context,
+    )
+    print(f"[timing] assess_all_llm: {time.perf_counter() - t_llm:.2f}s")
 
     novelty_dict = combined.novelty.model_dump()
     feasibility_dict = combined.feasibility.model_dump()
@@ -481,10 +528,11 @@ def run_assessment(
         comparison_matrix=matrix_rows,
     )
 
-    return {
+    output: dict[str, Any] = {
         "idea": idea,
         "provider": provider_label,
         "active_collection": active_collection,
+        "used_openalex": use_openalex,
         "retrieved_evidence": combined_evidence,
         "novelty_assessment": novelty_dict,
         "feasibility_assessment": feasibility_dict,
@@ -492,6 +540,11 @@ def run_assessment(
         "comparison_matrix": matrix_rows,
         "markdown_report": markdown_report,
     }
+    if paper_facts is not None:
+        output["paper_facts"] = paper_facts
+        output["model_roles"] = model_roles
+        output["novelty_signals"] = novelty_signals
+    return output
 
 
 def _print_summary(payload: dict[str, Any]) -> None:
@@ -502,6 +555,8 @@ def _print_summary(payload: dict[str, Any]) -> None:
     print("RESEARCH INTELLIGENCE — LLM ASSESSMENT SUMMARY")
     print("=" * 72)
     print(f"Idea: {payload['idea']}")
+    if not payload.get("used_openalex", True):
+        print("[warn] OpenAlex disabled — novelty score reflects local ChromaDB corpus only.")
     print(
         f"Provider: {payload['provider']} | Collection: {payload['active_collection']} "
         f"| Evidence items: {len(payload['retrieved_evidence'])}"
@@ -586,6 +641,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip external OpenAlex lookup and use ChromaDB evidence only.",
     )
     parser.add_argument(
+        "--pdf",
+        default=None,
+        help="Optional PDF path to extract/load cached structured facts via fact_bridge.",
+    )
+    parser.add_argument(
         "--save",
         action="store_true",
         help="Save both JSON and Markdown reports under storage/reports/.",
@@ -599,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
         collection=args.collection,
         use_openalex=not args.no_openalex,
         max_per_paper=args.max_per_paper,
+        pdf_path=args.pdf,
     )
 
     _print_summary(payload)

@@ -125,6 +125,52 @@ class TestLiveRunnerReportAndApi(unittest.TestCase):
         self.assertEqual(data["active_collection"], "ai_ml_papers")
         self.assertIn("default_provider", data)
 
+    @patch("research_intelligence.api.run_assessment")
+    def test_assess_pdf_endpoint_returns_facts_and_cleans_up_temp_file(self, mock_run) -> None:
+        captured_paths: list[Path] = []
+
+        def _fake_run(**kwargs):
+            pdf_path = Path(kwargs["pdf_path"])
+            captured_paths.append(pdf_path)
+            self.assertTrue(pdf_path.is_file())
+            return {
+                "idea": kwargs["idea"],
+                "provider": "gemini",
+                "active_collection": "ai_ml_papers",
+                "retrieved_evidence": [],
+                "novelty_assessment": {"novelty_score": 8, "novelty_tier": "high", "core_verdict": "Strong."},
+                "feasibility_assessment": {"feasibility_score": 8, "overall_feasibility": "high", "estimated_compute": "1 GPU"},
+                "gaps": {"gap_confidence": "medium", "summary": "Ok.", "gaps": [], "corpus_blind_spots": []},
+                "comparison_matrix": [],
+                "markdown_report": "# Report",
+                "paper_facts": {"datasets": [{"value": "GLUE"}]},
+                "model_roles": {"proposed": [{"value": "LoRA"}], "baselines": []},
+                "novelty_signals": {"contributions": [], "proposed": [{"value": "LoRA"}], "datasets": [{"value": "GLUE"}], "metrics": []},
+            }
+
+        mock_run.side_effect = _fake_run
+        resp = self.client.post(
+            "/assess-pdf",
+            data={"idea": "LoRA fine-tuning"},
+            files={"file": ("lora.pdf", b"%PDF-1.4 mock", "application/pdf")},
+        )
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertIn("paper_facts", body)
+        self.assertIn("model_roles", body)
+        self.assertIn("novelty_signals", body)
+        # Temporary uploaded PDF must be deleted after the request completes.
+        self.assertEqual(len(captured_paths), 1)
+        self.assertFalse(captured_paths[0].exists())
+
+    def test_assess_pdf_rejects_non_pdf_upload_with_400(self) -> None:
+        resp = self.client.post(
+            "/assess-pdf",
+            data={"idea": "LoRA fine-tuning"},
+            files={"file": ("notes.txt", b"hello", "text/plain")},
+        )
+        self.assertEqual(resp.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

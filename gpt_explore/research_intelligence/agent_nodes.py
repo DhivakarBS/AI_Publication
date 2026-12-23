@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+import time
 from typing import Any
 
 from .llm_client import invoke_structured
@@ -24,6 +27,8 @@ Rules you MUST follow:
 4. Use `page: null` when a retrieved evidence item does not specify a page number.
 5. Place any claims from PROPOSED_IDEA that cannot be verified from RETRIEVED_EVIDENCE into `unverified_claims`.
 6. Provide concrete `differentiators` and actionable `positioning_suggestions` so the author can sharpen their contribution.
+7. When UPLOADED_PAPER_FACTS is provided, compare the uploaded paper's stated `contributions` and `proposed` models/methods directly against RETRIEVED_EVIDENCE to identify overlaps, collisions, and genuine differentiation. Weigh UPLOADED_PAPER_FACTS strictly for what the *uploaded paper* claims vs. what is already present in RETRIEVED_EVIDENCE — NEVER assume that absence of the original proposal paper in the retrieved chunk list means the method is brand new.
+8. Strict prior-art calibration rule: If ANY retrieved evidence item already names, cites, or applies the proposed core method as an established technique (even as a downstream tool rather than the original proposal), the core method is NOT novel. Classify that method overlap as `direct_collision` (explaining it as established prior-art usage — NOT `novel_adaptation`), and cap `novelty_tier` at "low" or "moderate" (`novelty_score` <= 6, never 9-10/10) unless the idea introduces a genuinely distinct architectural modification beyond the cited method.
 """
 
 FEASIBILITY_SYSTEM_PROMPT = """\
@@ -36,6 +41,7 @@ Rules you MUST follow:
 4. Penalize unrealistic compute budgets or unavailable private-data demands, and propose concrete mitigations (e.g., LoRA/QLoRA, parameter-efficient tuning, distillation, public benchmark substitutes, smaller baselines).
 5. Ground `corpus_alignment_notes` strictly in exact `paper_id` values present in RETRIEVED_EVIDENCE. Never invent, abbreviate, or modify any `paper_id`.
 6. Provide a realistic `estimated_compute` summary and a step-by-step `mvp_roadmap`.
+7. When UPLOADED_PAPER_FACTS is provided, evaluate realism and evaluation clarity using the paper's actual `datasets`, `metrics`, and `baselines` — do NOT flag them as `missing_specifications` if they are already present in UPLOADED_PAPER_FACTS.
 """
 
 GAPS_SYSTEM_PROMPT = """\
@@ -49,6 +55,7 @@ Rules you MUST follow:
 4. Use `page: null` when a retrieved evidence item does not specify a page number.
 5. Set `gap_confidence` honestly ("low" when evidence is sparse or thin, "medium" when partial, "high" only when multiple retrieved papers corroborate the gaps).
 6. For each gap, provide a realistic `suggested_direction` that connects cleanly to the PROPOSED_IDEA.
+7. When UPLOADED_PAPER_FACTS is provided, combine limitations from RETRIEVED_EVIDENCE with the uploaded paper's own author-stated `limitations` (referencing their page number and section).
 """
 
 COMBINED_SYSTEM_PROMPT = """\
@@ -67,6 +74,10 @@ Strict grounding rules for ALL outputs:
 - For `feasibility`: judge the PROPOSED_IDEA itself (NOT the reference papers); if vague (missing method, dataset, or metric), set `overall_feasibility="insufficient_detail"` and list missing items in `missing_specifications`; penalize unrealistic compute/private-data demands and suggest concrete mitigations (e.g., LoRA/QLoRA, public benchmarks).
 - For `gaps`: identify only evidence-backed gaps ("recurring_limitation", "missing_evaluation", "unexplored_combination", "compute_or_data_gap", "open_future_work"); NEVER claim a confirmed field-wide gap without evidence — put uncovered areas in `corpus_blind_spots`.
 - For `comparison_matrix`: include one row per key retrieved paper using exact keys: `paper_id`, `year`, `method`, `dataset`, `metric`, `limitation`, `overlap_level`. Use "N/A" when a field is not stated in RETRIEVED_EVIDENCE.
+- When UPLOADED_PAPER_FACTS is provided:
+  - In `novelty`: compare the uploaded paper's stated `contributions` and `proposed` models/methods against RETRIEVED_EVIDENCE for overlaps, collisions, and differentiation.
+  - In `feasibility`: use the uploaded paper's actual `datasets`, `metrics`, and `baselines` rather than marking them as `missing_specifications` when already present.
+  - In `gaps`: combine retrieved corpus limitations with the uploaded paper's own stated `limitations` (citing page number and section).
 """
 
 
@@ -150,17 +161,34 @@ def _filter_gaps_citations(
     return assessment.model_copy(update={"gaps": filtered_gaps})
 
 
+def _build_user_prompt(
+    proposed_idea: str,
+    valid_paper_ids: set[str],
+    compacted_evidence: list[dict[str, Any]],
+    paper_facts_context: str = "",
+) -> str:
+    parts = [f"PROPOSED_IDEA:\n{proposed_idea.strip()}"]
+    facts_block = (paper_facts_context or "").strip()
+    if facts_block:
+        parts.append(f"UPLOADED_PAPER_FACTS:\n{facts_block}")
+    parts.append(f"VALID_PAPER_IDS: {sorted(valid_paper_ids)}")
+    parts.append(f"RETRIEVED_EVIDENCE:\n{_format_evidence_block(compacted_evidence)}")
+    return "\n\n".join(parts)
+
+
 def assess_novelty_llm(
     proposed_idea: str,
     retrieved_evidence: list[dict[str, Any]],
     provider: str | None = None,
+    paper_facts_context: str = "",
 ) -> NoveltyAssessment:
     """Assess novelty of ``proposed_idea`` against ``retrieved_evidence`` with strict citation filtering."""
     valid_paper_ids = _extract_valid_paper_ids(retrieved_evidence)
-    user_prompt = (
-        f"PROPOSED_IDEA:\n{proposed_idea.strip()}\n\n"
-        f"VALID_PAPER_IDS: {sorted(valid_paper_ids)}\n\n"
-        f"RETRIEVED_EVIDENCE:\n{_format_evidence_block(_compact_evidence(retrieved_evidence))}"
+    user_prompt = _build_user_prompt(
+        proposed_idea=proposed_idea,
+        valid_paper_ids=valid_paper_ids,
+        compacted_evidence=_compact_evidence(retrieved_evidence),
+        paper_facts_context=paper_facts_context,
     )
 
     assessment = invoke_structured(
@@ -176,13 +204,15 @@ def assess_feasibility_llm(
     proposed_idea: str,
     retrieved_evidence: list[dict[str, Any]],
     provider: str | None = None,
+    paper_facts_context: str = "",
 ) -> FeasibilityAssessment:
     """Assess feasibility of ``proposed_idea`` against ``retrieved_evidence`` with strict citation filtering."""
     valid_paper_ids = _extract_valid_paper_ids(retrieved_evidence)
-    user_prompt = (
-        f"PROPOSED_IDEA:\n{proposed_idea.strip()}\n\n"
-        f"VALID_PAPER_IDS: {sorted(valid_paper_ids)}\n\n"
-        f"RETRIEVED_EVIDENCE:\n{_format_evidence_block(_compact_evidence(retrieved_evidence))}"
+    user_prompt = _build_user_prompt(
+        proposed_idea=proposed_idea,
+        valid_paper_ids=valid_paper_ids,
+        compacted_evidence=_compact_evidence(retrieved_evidence),
+        paper_facts_context=paper_facts_context,
     )
 
     assessment = invoke_structured(
@@ -198,13 +228,15 @@ def assess_gaps_llm(
     proposed_idea: str,
     retrieved_evidence: list[dict[str, Any]],
     provider: str | None = None,
+    paper_facts_context: str = "",
 ) -> GapAssessment:
     """Assess evidence-grounded research gaps relative to ``proposed_idea`` with strict citation filtering."""
     valid_paper_ids = _extract_valid_paper_ids(retrieved_evidence)
-    user_prompt = (
-        f"PROPOSED_IDEA:\n{proposed_idea.strip()}\n\n"
-        f"VALID_PAPER_IDS: {sorted(valid_paper_ids)}\n\n"
-        f"RETRIEVED_EVIDENCE:\n{_format_evidence_block(_compact_evidence(retrieved_evidence))}"
+    user_prompt = _build_user_prompt(
+        proposed_idea=proposed_idea,
+        valid_paper_ids=valid_paper_ids,
+        compacted_evidence=_compact_evidence(retrieved_evidence),
+        paper_facts_context=paper_facts_context,
     )
 
     assessment = invoke_structured(
@@ -220,34 +252,61 @@ def assess_all_llm(
     proposed_idea: str,
     retrieved_evidence: list[dict[str, Any]],
     provider: str | None = None,
+    paper_facts_context: str = "",
 ) -> CombinedResearchAssessment:
-    """Run novelty, feasibility, and research gap assessments in ONE structured LLM call."""
-    valid_paper_ids = _extract_valid_paper_ids(retrieved_evidence)
-    compacted = _compact_evidence(retrieved_evidence)
-    user_prompt = (
-        f"PROPOSED_IDEA:\n{proposed_idea.strip()}\n\n"
-        f"VALID_PAPER_IDS: {sorted(valid_paper_ids)}\n\n"
-        f"RETRIEVED_EVIDENCE:\n{_format_evidence_block(compacted)}"
-    )
+    """Run novelty, feasibility, and research gap assessments concurrently via ThreadPoolExecutor."""
+    def _timed_novelty() -> NoveltyAssessment:
+        t0 = time.perf_counter()
+        res = assess_novelty_llm(
+            proposed_idea=proposed_idea,
+            retrieved_evidence=retrieved_evidence,
+            provider=provider,
+            paper_facts_context=paper_facts_context,
+        )
+        print(f"[timing] novelty: {time.perf_counter() - t0:.2f}s")
+        return res
 
-    combined = invoke_structured(
-        system_prompt=COMBINED_SYSTEM_PROMPT,
-        user_prompt=user_prompt,
-        schema=CombinedResearchAssessment,
-        provider=provider,
-    )
+    def _timed_feasibility() -> FeasibilityAssessment:
+        t0 = time.perf_counter()
+        res = assess_feasibility_llm(
+            proposed_idea=proposed_idea,
+            retrieved_evidence=retrieved_evidence,
+            provider=provider,
+            paper_facts_context=paper_facts_context,
+        )
+        print(f"[timing] feasibility: {time.perf_counter() - t0:.2f}s")
+        return res
 
-    filtered_matrix = [
-        row
-        for row in (combined.comparison_matrix or [])
-        if isinstance(row, dict) and str(row.get("paper_id") or "").strip() in valid_paper_ids
-    ]
+    def _timed_gaps() -> GapAssessment:
+        t0 = time.perf_counter()
+        res = assess_gaps_llm(
+            proposed_idea=proposed_idea,
+            retrieved_evidence=retrieved_evidence,
+            provider=provider,
+            paper_facts_context=paper_facts_context,
+        )
+        print(f"[timing] gaps: {time.perf_counter() - t0:.2f}s")
+        return res
 
-    return combined.model_copy(
-        update={
-            "novelty": _filter_novelty_citations(combined.novelty, valid_paper_ids),
-            "feasibility": _filter_feasibility_citations(combined.feasibility, valid_paper_ids),
-            "gaps": _filter_gaps_citations(combined.gaps, valid_paper_ids),
-            "comparison_matrix": filtered_matrix,
-        }
+    raw_workers = os.environ.get("RI_MAX_WORKERS", "1")
+    try:
+        parsed_workers = int(raw_workers)
+    except ValueError:
+        parsed_workers = 1
+    max_workers = max(1, min(3, parsed_workers))
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        nov_future = executor.submit(_timed_novelty)
+        fea_future = executor.submit(_timed_feasibility)
+        gap_future = executor.submit(_timed_gaps)
+
+        novelty_res = nov_future.result()
+        feasibility_res = fea_future.result()
+        gaps_res = gap_future.result()
+
+    return CombinedResearchAssessment(
+        novelty=novelty_res,
+        feasibility=feasibility_res,
+        gaps=gaps_res,
+        comparison_matrix=[],
     )
