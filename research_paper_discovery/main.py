@@ -1,7 +1,7 @@
 
 from discovery.paper_discovery import discover_papers, display_papers
 
-TARGET_PAPERS = 500
+TARGET_PAPERS = 30
 
 
 def get_year_input(message):
@@ -86,7 +86,7 @@ def main():
 
     if len(papers) < TARGET_PAPERS:
         print(
-            "The system collected fewer than 500 unique papers. "
+            f"The system collected fewer than {TARGET_PAPERS} unique papers. "
             "This may be due to available results or filtering."
         )
 

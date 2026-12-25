@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import random
 import re
 import time
 from typing import Any, Type, TypeVar
 
+from dotenv import load_dotenv
 from pydantic import BaseModel
+
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 T = TypeVar("T", bound=BaseModel)
 
