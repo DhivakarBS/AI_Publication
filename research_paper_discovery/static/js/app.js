@@ -893,6 +893,7 @@ document.addEventListener("DOMContentLoaded", function () {
 let assessmentModalInstance = null;
 let activeAssessmentController = null;
 let activeAssessmentRequestId = 0;
+let lastAssessmentAction = null;
 
 function cancelActiveAssessment() {
     activeAssessmentRequestId += 1;
@@ -930,6 +931,11 @@ function resetAssessmentModal(titleText, modeHint) {
         modeBadge.classList.add("d-none");
     }
 
+    const cachedBadge = document.getElementById("assessmentCachedBadge");
+    const rerunBtn = document.getElementById("assessmentRerunBtn");
+    if (cachedBadge) cachedBadge.classList.add("d-none");
+    if (rerunBtn) rerunBtn.classList.add("d-none");
+
     document.getElementById("assessmentLoadingText").textContent =
         modeHint === "full_pdf"
             ? "Extracting full-PDF facts and evaluating novelty, feasibility, and research gaps..."
@@ -941,12 +947,18 @@ function resetAssessmentModal(titleText, modeHint) {
     document.getElementById("assessmentResults").classList.add("d-none");
     document.getElementById("assessmentProviderMeta").textContent = "";
 
+    const factorsCollapse = document.getElementById("assessmentFactorsCollapse");
     const evidenceCollapse = document.getElementById("assessmentEvidenceCollapse");
     const factsCollapse = document.getElementById("assessmentFactsCollapse");
     const mdCollapse = document.getElementById("assessmentMarkdownCollapse");
+    if (factorsCollapse) factorsCollapse.classList.remove("show");
     if (evidenceCollapse) evidenceCollapse.classList.remove("show");
     if (factsCollapse) factsCollapse.classList.remove("show");
     if (mdCollapse) mdCollapse.classList.remove("show");
+
+    if (typeof resetGraphViewState === "function") {
+        resetGraphViewState();
+    }
 
     if (modal) modal.show();
 }
@@ -971,6 +983,552 @@ function renderBadgeVariant(el, label, variantClass) {
     el.className = `paper-badge ${variantClass}`;
     el.textContent = formatAssessmentLabel(label);
     el.classList.remove("d-none");
+}
+
+function cleanSectionLabel(section, source = "") {
+    const text = String(section ?? "").trim();
+    if (!text || ["null", "none", "n/a", "unknown"].includes(text.toLowerCase())) {
+        return String(source || "").trim().toLowerCase() === "openalex" ? "Abstract" : "";
+    }
+    return formatAssessmentLabel(text);
+}
+
+function cleanPageLabel(page) {
+    if (page === null || page === undefined || typeof page === "boolean") return "";
+    const raw = String(page).trim();
+    if (!raw || ["null", "none", "nan"].includes(raw.toLowerCase())) return "";
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < 1 || !Number.isInteger(num)) return "";
+    return `p. ${num}`;
+}
+
+function buildRetrievedMetaMap(retrievedEvidence) {
+    const byPaperId = new Map();
+    (Array.isArray(retrievedEvidence) ? retrievedEvidence : []).forEach(item => {
+        if (!item || typeof item !== "object") return;
+        const pid = String(item.paper_id || "").trim();
+        if (!pid) return;
+        const prev = byPaperId.get(pid) || {};
+        byPaperId.set(pid, {
+            doi: prev.doi || item.doi || item.DOI || item.paper_doi || "",
+            url: prev.url || item.url || item.landing_url || "",
+            title: prev.title || item.title || item.paper_title || "",
+            year: prev.year !== undefined && prev.year !== null ? prev.year : item.year,
+            source: prev.source || item.source || "",
+            page: prev.page !== undefined && prev.page !== null ? prev.page : (item.page !== undefined && item.page !== null ? item.page : item.page_number),
+            section: prev.section || item.section || ""
+        });
+    });
+    return byPaperId;
+}
+
+function enrichEvidenceFact(fact, retrievedByPaperId) {
+    if (!fact || typeof fact !== "object") return fact;
+    const pid = String(fact.paper_id || "").trim();
+    const fallback = (pid && retrievedByPaperId) ? retrievedByPaperId.get(pid) : null;
+    if (!fallback) return fact;
+    return {
+        ...fact,
+        doi: fact.doi || fallback.doi || "",
+        url: fact.url || fallback.url || "",
+        title: fact.title || fallback.title || "",
+        year: fact.year !== undefined && fact.year !== null ? fact.year : fallback.year,
+        source: fact.source || fallback.source || "",
+        page: fact.page !== undefined && fact.page !== null ? fact.page : fallback.page,
+        section: fact.section || fallback.section || ""
+    };
+}
+
+function buildDoiLinkEl(rawDoi, className = "assess-doi-inline") {
+    const cleaned = String(rawDoi ?? "").trim();
+    if (!cleaned || ["null", "none", "n/a"].includes(cleaned.toLowerCase())) return null;
+    const bare = cleaned
+        .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "")
+        .replace(/^doi:\s*/i, "")
+        .trim();
+    if (!/^10\.\d{4,9}\/\S+$/i.test(bare)) return null;
+
+    const href = `https://doi.org/${bare}`;
+    try {
+        const parsed = new URL(href);
+        if (parsed.protocol !== "https:" || parsed.hostname !== "doi.org") return null;
+        const a = document.createElement("a");
+        a.href = parsed.href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = className;
+        a.textContent = `DOI: ${bare}`;
+        a.addEventListener("click", event => event.stopPropagation());
+        return a;
+    } catch {
+        return null;
+    }
+}
+
+function buildSourceLinkEl(rawUrl, paperId, source, className = "assess-doi-inline") {
+    let candidate = String(rawUrl ?? "").trim();
+    if (!candidate || ["null", "none", "n/a"].includes(candidate.toLowerCase())) {
+        const pid = String(paperId ?? "").trim();
+        if (String(source || "").trim().toLowerCase() === "openalex" && /^W\d+$/i.test(pid)) {
+            candidate = `https://openalex.org/${pid}`;
+        } else {
+            return null;
+        }
+    }
+    try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+        const a = document.createElement("a");
+        a.href = parsed.href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = className;
+        a.textContent = parsed.hostname.includes("openalex.org") ? "OpenAlex" : "Source Link";
+        a.addEventListener("click", event => event.stopPropagation());
+        return a;
+    } catch {
+        return null;
+    }
+}
+
+function buildSupportingSpansEl(spans, options = {}) {
+    const valid = Array.isArray(spans)
+        ? spans.filter(s => s && typeof s === "object" && String(s.quote || "").trim())
+        : [];
+    if (!valid.length) return null;
+
+    const inline = Boolean(options.inline);
+    const hideRef = Boolean(options.hideRef);
+    const sourceHint = String(options.source || "");
+
+    const wrap = document.createElement("div");
+    wrap.className = inline ? "assess-span-list assess-span-list-inline" : "assess-span-list";
+
+    valid.forEach(span => {
+        const chip = document.createElement("div");
+        chip.className = inline ? "assess-span-chip assess-span-chip-inline" : "assess-span-chip";
+
+        const quoteEl = document.createElement("div");
+        quoteEl.className = "assess-span-quote";
+        quoteEl.textContent = `"${String(span.quote).replace(/\s+/g, " ").trim()}"`;
+        chip.appendChild(quoteEl);
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "assess-span-meta";
+
+        const locParts = [];
+        if (!hideRef && span.ref_id) locParts.push(String(span.ref_id).trim());
+        const secLabel = cleanSectionLabel(span.section, sourceHint);
+        if (secLabel) locParts.push(secLabel);
+        const pageLabel = cleanPageLabel(span.page);
+        if (pageLabel) locParts.push(pageLabel);
+
+        const lineStart = Number.isInteger(span.line_start) && span.line_start >= 1 ? span.line_start : null;
+        const lineEnd = Number.isInteger(span.line_end) && span.line_end >= 1 ? span.line_end : null;
+        const sentIdx = Number.isInteger(span.sentence_index) && span.sentence_index >= 1 ? span.sentence_index : null;
+        if (pageLabel && lineStart !== null) {
+            locParts.push(lineEnd !== null && lineEnd > lineStart ? `Lines ${lineStart}–${lineEnd}` : `Line ${lineStart}`);
+        } else if (!pageLabel && sentIdx !== null) {
+            locParts.push(`Sentence ${sentIdx}`);
+        } else if (!pageLabel && lineStart !== null) {
+            locParts.push(lineEnd !== null && lineEnd > lineStart ? `Lines ${lineStart}–${lineEnd}` : `Line ${lineStart}`);
+        }
+
+        if (!locParts.length) {
+            locParts.push("Abstract");
+        }
+        const locEl = document.createElement("span");
+        locEl.textContent = locParts.join(" · ");
+        metaRow.appendChild(locEl);
+
+        if (span.verified === true) {
+            const vBadge = document.createElement("span");
+            vBadge.className = "badge-span-verified";
+            vBadge.textContent = "Verified";
+            metaRow.appendChild(vBadge);
+        }
+
+        chip.appendChild(metaRow);
+        wrap.appendChild(chip);
+    });
+
+    return wrap;
+}
+
+function renderFeasibilityFactors(factors) {
+    const section = document.getElementById("assessmentFactorsSection");
+    const list = document.getElementById("assessmentFactorsList");
+    if (!section || !list) return;
+    list.replaceChildren();
+
+    const items = Array.isArray(factors) ? factors.filter(f => f && typeof f === "object") : [];
+    if (!items.length) {
+        section.classList.add("d-none");
+        return;
+    }
+
+    section.classList.remove("d-none");
+    items.forEach(factor => {
+        const card = document.createElement("div");
+        card.className = "assess-factor-item";
+
+        const head = document.createElement("div");
+        head.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1";
+
+        const nameEl = document.createElement("strong");
+        nameEl.textContent = formatAssessmentLabel(factor.factor || "Factor");
+        head.appendChild(nameEl);
+
+        if (factor.rating) {
+            const r = String(factor.rating).toLowerCase();
+            const isRisk = String(factor.factor || "").toLowerCase() === "technical_risk";
+            const good = isRisk ? r === "low" : r === "high";
+            const bad = isRisk ? r === "high" : r === "low";
+            const badge = document.createElement("span");
+            badge.className = `paper-badge ${good ? "badge-rel-novel" : bad ? "badge-rel-danger" : "badge-rel-amber"}`;
+            badge.textContent = formatAssessmentLabel(r);
+            head.appendChild(badge);
+        }
+        card.appendChild(head);
+
+        if (factor.reasoning) {
+            const reasoning = document.createElement("p");
+            reasoning.className = "small mb-1";
+            reasoning.textContent = String(factor.reasoning);
+            card.appendChild(reasoning);
+        }
+        if (factor.mitigation) {
+            const mit = document.createElement("p");
+            mit.className = "small text-muted mb-0";
+            const lbl = document.createElement("strong");
+            lbl.textContent = "Mitigation: ";
+            mit.append(lbl, document.createTextNode(String(factor.mitigation)));
+            card.appendChild(mit);
+        }
+
+        const spansEl = buildSupportingSpansEl(factor.supporting_spans);
+        if (spansEl) card.appendChild(spansEl);
+
+        list.appendChild(card);
+    });
+}
+
+function renderClaimTraceability(links, inputClaims, evidenceFacts, summary, retrievedEvidence = []) {
+    const badge = document.getElementById("assessmentTraceabilityBadge");
+    const summaryEl = document.getElementById("assessmentTraceabilitySummary");
+    const unavailableEl = document.getElementById("assessmentTraceabilityUnavailable");
+    const contentEl = document.getElementById("assessmentTraceabilityContent");
+    const filtersEl = document.getElementById("assessmentTraceFilters");
+    const tbody = document.getElementById("assessmentTraceTableBody");
+    const emptyFilterEl = document.getElementById("assessmentTraceEmptyFilter");
+    if (!contentEl || !tbody || !filtersEl) return;
+
+    tbody.replaceChildren();
+    filtersEl.replaceChildren();
+    if (emptyFilterEl) emptyFilterEl.classList.add("d-none");
+
+    const rows = Array.isArray(links) ? links.filter(l => l && typeof l === "object") : [];
+    if (!rows.length) {
+        if (badge) badge.classList.add("d-none");
+        if (summaryEl) {
+            summaryEl.textContent = "";
+            summaryEl.classList.add("d-none");
+        }
+        contentEl.classList.add("d-none");
+        if (unavailableEl) unavailableEl.classList.remove("d-none");
+        return;
+    }
+
+    if (unavailableEl) unavailableEl.classList.add("d-none");
+    contentEl.classList.remove("d-none");
+
+    // Index input claims (U#) and retrieved evidence facts (P#).
+    const claimsById = new Map();
+    (Array.isArray(inputClaims) ? inputClaims : []).forEach(c => {
+        if (c && typeof c === "object" && c.claim_id) {
+            claimsById.set(String(c.claim_id).trim(), c);
+        }
+    });
+
+    const retrievedByPaperId = buildRetrievedMetaMap(retrievedEvidence);
+    const factsById = new Map();
+    (Array.isArray(evidenceFacts) ? evidenceFacts : []).forEach(f => {
+        if (f && typeof f === "object" && f.evidence_id) {
+            factsById.set(String(f.evidence_id).trim(), enrichEvidenceFact(f, retrievedByPaperId));
+        }
+    });
+
+    // Coverage badge & summary header.
+    const verifiedCount = rows.filter(r => String(r.relation || "").toLowerCase() !== "unverified").length;
+    const linkedCount = rows.filter(r => Array.isArray(r.evidence_ids) && r.evidence_ids.length > 0).length;
+    if (badge) {
+        badge.className = "paper-badge badge-open-access";
+        badge.textContent = `${verifiedCount}/${rows.length} claims verified · ${linkedCount} linked`;
+        badge.classList.remove("d-none");
+    }
+
+    if (summaryEl) {
+        if (typeof summary === "string" && summary.trim()) {
+            summaryEl.textContent = summary.trim();
+            summaryEl.classList.remove("d-none");
+        } else if (summary && typeof summary === "object") {
+            const parts = Object.entries(summary)
+                .filter(([, v]) => v !== null && v !== undefined && v !== "")
+                .map(([k, v]) => `${formatAssessmentLabel(k)}: ${v}`);
+            if (parts.length) {
+                summaryEl.textContent = parts.join(" · ");
+                summaryEl.classList.remove("d-none");
+            } else {
+                summaryEl.textContent = "";
+                summaryEl.classList.add("d-none");
+            }
+        } else {
+            summaryEl.textContent = "";
+            summaryEl.classList.add("d-none");
+        }
+    }
+
+    const relationMeta = {
+        novel: { label: "Novel", cls: "badge-rel-novel" },
+        supported: { label: "Supported", cls: "badge-rel-supported" },
+        incremental: { label: "Incremental", cls: "badge-rel-amber" },
+        unverified: { label: "Unverified", cls: "badge-rel-amber" },
+        overlaps: { label: "Overlaps", cls: "badge-rel-danger" },
+        contradicts: { label: "Contradicts", cls: "badge-rel-danger" }
+    };
+
+    const impactMeta = {
+        positive: { symbol: "+", label: "Positive impact", cls: "impact-pos" },
+        neutral: { symbol: "•", label: "Neutral impact", cls: "impact-neu" },
+        negative: { symbol: "−", label: "Negative impact", cls: "impact-neg" }
+    };
+
+    // Count relations for filter pill labels.
+    const counts = {
+        all: rows.length,
+        novel: 0,
+        incremental: 0,
+        overlaps: 0,
+        supported: 0,
+        contradicts: 0,
+        unverified: 0
+    };
+
+    // Build table rows.
+    const trElements = [];
+    rows.forEach(link => {
+        const claimId = String(link.claim_id || "").trim();
+        const relation = String(link.relation || "unverified").toLowerCase();
+        const impact = String(link.score_impact || "neutral").toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(counts, relation)) {
+            counts[relation] += 1;
+        }
+
+        const tr = document.createElement("tr");
+        tr.dataset.relation = relation;
+
+        // Partition verbatim spans directly into U# (Column 1) and matching P# cards (Column 2).
+        const allSpans = Array.isArray(link.supporting_spans) ? link.supporting_spans : [];
+        const uSpans = allSpans.filter(
+            sp => sp && typeof sp === "object" && (sp.source === "uploaded_pdf" || String(sp.ref_id || "").trim() === claimId)
+        );
+        const pSpansById = new Map();
+        allSpans.forEach(sp => {
+            if (!sp || typeof sp !== "object" || sp.source !== "evidence_paper") return;
+            const ref = String(sp.ref_id || "").trim();
+            if (!ref) return;
+            if (!pSpansById.has(ref)) pSpansById.set(ref, []);
+            pSpansById.get(ref).push(sp);
+        });
+
+        // Column 1: Input Claim (U#) + its verbatim quote(s)
+        const tdClaim = document.createElement("td");
+        const claimHead = document.createElement("div");
+        claimHead.className = "d-flex flex-wrap align-items-center gap-1 mb-1";
+
+        const uBadge = document.createElement("span");
+        uBadge.className = "assess-u-pill";
+        uBadge.textContent = claimId || "U?";
+        claimHead.appendChild(uBadge);
+
+        const claimObj = claimsById.get(claimId);
+        if (claimObj && claimObj.category) {
+            const catTag = document.createElement("span");
+            catTag.className = "assess-claim-tag";
+            const tagParts = [formatAssessmentLabel(claimObj.category)];
+            const claimSec = cleanSectionLabel(claimObj.section);
+            if (claimSec) tagParts.push(claimSec);
+            if (claimObj.page !== undefined && claimObj.page !== null && claimObj.page !== "") {
+                tagParts.push(`p. ${claimObj.page}`);
+            }
+            catTag.textContent = tagParts.join(" · ");
+            claimHead.appendChild(catTag);
+        }
+        tdClaim.appendChild(claimHead);
+
+        const claimText = document.createElement("div");
+        claimText.className = "assess-trace-text";
+        claimText.textContent = (claimObj && claimObj.text) ? String(claimObj.text) : "Claim text unavailable.";
+        tdClaim.appendChild(claimText);
+
+        const uSpansEl = buildSupportingSpansEl(uSpans, { inline: true, hideRef: true });
+        if (uSpansEl) tdClaim.appendChild(uSpansEl);
+        tr.appendChild(tdClaim);
+
+        // Column 2: Linked Evidence (P#) — each chip shows its own verified verbatim quote
+        const tdEv = document.createElement("td");
+        const eids = Array.isArray(link.evidence_ids) ? link.evidence_ids : [];
+        if (!eids.length) {
+            const noneEl = document.createElement("span");
+            noneEl.className = "assess-trace-none";
+            noneEl.textContent = "No matching prior evidence";
+            tdEv.appendChild(noneEl);
+        } else {
+            const chipList = document.createElement("div");
+            chipList.className = "assess-p-list";
+            eids.forEach(rawEid => {
+                const eid = String(rawEid || "").trim();
+                if (!eid) return;
+                const factObj = factsById.get(eid);
+
+                const chip = document.createElement("div");
+                chip.className = "assess-p-chip";
+
+                const chipHead = document.createElement("div");
+                chipHead.className = "d-flex flex-wrap align-items-center gap-1 mb-1";
+
+                const pBadge = document.createElement("span");
+                pBadge.className = "assess-p-pill";
+                pBadge.textContent = eid;
+                chipHead.appendChild(pBadge);
+
+                if (factObj) {
+                    const titleSpan = document.createElement("strong");
+                    titleSpan.className = "assess-p-title";
+                    const baseTitle = factObj.title || factObj.paper_id || eid;
+                    titleSpan.textContent =
+                        factObj.year !== undefined && factObj.year !== null && factObj.year !== ""
+                            ? `${baseTitle} (${factObj.year})`
+                            : String(baseTitle);
+                    chipHead.appendChild(titleSpan);
+                }
+                chip.appendChild(chipHead);
+
+                const evSource = factObj ? String(factObj.source || "") : "";
+                if (factObj) {
+                    const locParts = [];
+                    if (evSource) {
+                        locParts.push(evSource === "openalex" ? "OpenAlex" : evSource === "chromadb" ? "ChromaDB" : evSource);
+                    }
+                    const evSec = cleanSectionLabel(factObj.section, evSource);
+                    if (evSec) locParts.push(evSec);
+                    const evPage = cleanPageLabel(factObj.page);
+                    if (evPage) locParts.push(evPage);
+                    if (locParts.length) {
+                        const locEl = document.createElement("div");
+                        locEl.className = "assess-p-meta";
+                        locEl.textContent = locParts.join(" · ");
+                        chip.appendChild(locEl);
+                    }
+                    const doiEl = buildDoiLinkEl(factObj.doi, "assess-doi-inline");
+                    if (doiEl) {
+                        chip.appendChild(doiEl);
+                    } else {
+                        const fallbackLink = buildSourceLinkEl(factObj.url, factObj.paper_id, evSource, "assess-doi-inline");
+                        if (fallbackLink) chip.appendChild(fallbackLink);
+                    }
+                }
+
+                const matchingPSpans = pSpansById.get(eid) || [];
+                const pSpansEl = buildSupportingSpansEl(matchingPSpans, {
+                    inline: true,
+                    hideRef: true,
+                    source: evSource
+                });
+                if (pSpansEl) {
+                    chip.appendChild(pSpansEl);
+                } else if (factObj && factObj.fact) {
+                    const factEl = document.createElement("div");
+                    factEl.className = "assess-p-fact";
+                    const cleaned = String(factObj.fact).replace(/\s+/g, " ").trim();
+                    factEl.textContent = cleaned.length > 180 ? `${cleaned.slice(0, 177).trimEnd()}...` : cleaned;
+                    chip.appendChild(factEl);
+                }
+                chipList.appendChild(chip);
+            });
+            tdEv.appendChild(chipList);
+        }
+        tr.appendChild(tdEv);
+
+        // Column 3: Relation & Impact
+        const tdRel = document.createElement("td");
+        const relWrap = document.createElement("div");
+        relWrap.className = "d-flex flex-wrap align-items-center gap-2";
+
+        const rMeta = relationMeta[relation] || { label: formatAssessmentLabel(relation), cls: "badge-rel-amber" };
+        const relBadge = document.createElement("span");
+        relBadge.className = `paper-badge ${rMeta.cls}`;
+        relBadge.textContent = rMeta.label;
+        relWrap.appendChild(relBadge);
+
+        const iMeta = impactMeta[impact] || impactMeta.neutral;
+        const impBadge = document.createElement("span");
+        impBadge.className = `assess-impact-pill ${iMeta.cls}`;
+        impBadge.title = iMeta.label;
+        impBadge.setAttribute("aria-label", iMeta.label);
+        impBadge.textContent = iMeta.symbol;
+        relWrap.appendChild(impBadge);
+
+        tdRel.appendChild(relWrap);
+        tr.appendChild(tdRel);
+
+        // Column 4: Audit Rationale (kept clean — quotes live inside U# and P# cards)
+        const tdRat = document.createElement("td");
+        const ratEl = document.createElement("div");
+        ratEl.className = "assess-trace-text";
+        ratEl.textContent = link.rationale ? String(link.rationale) : "—";
+        tdRat.appendChild(ratEl);
+        tr.appendChild(tdRat);
+
+        tbody.appendChild(tr);
+        trElements.push(tr);
+    });
+
+    // Build client-side filter pills.
+    const filterDefs = [
+        ["all", "All"],
+        ["novel", "Novel"],
+        ["incremental", "Incremental"],
+        ["overlaps", "Overlaps"],
+        ["supported", "Supported"],
+        ["contradicts", "Contradicts"],
+        ["unverified", "Unverified"]
+    ];
+
+    function applyFilter(selectedKey) {
+        let visibleCount = 0;
+        trElements.forEach(tr => {
+            const show = selectedKey === "all" || tr.dataset.relation === selectedKey;
+            tr.classList.toggle("d-none", !show);
+            if (show) visibleCount += 1;
+        });
+        filtersEl.querySelectorAll(".assess-trace-filter").forEach(btn => {
+            btn.classList.toggle("active", btn.dataset.filter === selectedKey);
+        });
+        if (emptyFilterEl) {
+            emptyFilterEl.classList.toggle("d-none", visibleCount > 0);
+        }
+    }
+
+    filterDefs.forEach(([key, label]) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `assess-trace-filter${key === "all" ? " active" : ""}`;
+        btn.dataset.filter = key;
+        btn.textContent = `${label} (${counts[key] || 0})`;
+        btn.addEventListener("click", () => applyFilter(key));
+        filtersEl.appendChild(btn);
+    });
 }
 
 function renderRetrievedEvidence(evidence) {
@@ -1015,9 +1573,10 @@ function renderRetrievedEvidence(evidence) {
         if (entry.year === null && item.year !== undefined && item.year !== null && item.year !== "") {
             entry.year = item.year;
         }
-        if (!entry.doi && item.doi) entry.doi = String(item.doi).trim();
+        const rawDoi = item.doi || item.DOI || item.paper_doi;
+        if (!entry.doi && rawDoi) entry.doi = String(rawDoi).trim();
 
-        const sec = item.section ? formatAssessmentLabel(item.section) : "";
+        const sec = cleanSectionLabel(item.section, item.source);
         if (sec && !entry.sections.includes(sec)) entry.sections.push(sec);
 
         if (item.page !== undefined && item.page !== null && item.page !== "") {
@@ -1251,6 +1810,8 @@ function renderAssessmentResult(data, fallbackTitle) {
         computeNote.classList.add("d-none");
     }
 
+    renderFeasibilityFactors(feasibility.factors);
+
     const gapsBlock = data.gaps || {};
     const gapConf = document.getElementById("assessGapConfidence");
     renderBadgeVariant(gapConf, gapsBlock.gap_confidence ? `Confidence: ${gapsBlock.gap_confidence}` : "", "badge-open-access");
@@ -1318,6 +1879,14 @@ function renderAssessmentResult(data, fallbackTitle) {
         });
     }
 
+    renderClaimTraceability(
+        data.claim_evidence_links,
+        data.input_claims,
+        data.evidence_facts,
+        data.traceability_summary,
+        data.retrieved_evidence
+    );
+
     renderRetrievedEvidence(data.retrieved_evidence);
 
     renderPaperFacts(data.paper_facts);
@@ -1336,10 +1905,27 @@ function renderAssessmentResult(data, fallbackTitle) {
     if (data.provider) metaParts.push(`Provider: ${data.provider}`);
     if (data.active_collection) metaParts.push(`Corpus: ${data.active_collection}`);
     if (Array.isArray(data.retrieved_evidence)) metaParts.push(`${data.retrieved_evidence.length} evidence items`);
+    if (data.cached === true) metaParts.push("Loaded from cache");
     document.getElementById("assessmentProviderMeta").textContent = metaParts.join(" · ");
+
+    const cachedBadge = document.getElementById("assessmentCachedBadge");
+    const rerunBtn = document.getElementById("assessmentRerunBtn");
+    const isCached = data.cached === true;
+    if (cachedBadge) cachedBadge.classList.toggle("d-none", !isCached);
+    if (rerunBtn) rerunBtn.classList.toggle("d-none", !(isCached && lastAssessmentAction));
+
+    if (typeof setGraphAssessmentData === "function") {
+        setGraphAssessmentData(data, fallbackTitle || data.idea || "Assessment");
+    }
 }
 
-async function assessDiscoveredPaper(paperId, paperTitle, hasPdf) {
+async function assessDiscoveredPaper(paperId, paperTitle, hasPdf, forceRefresh = false) {
+    lastAssessmentAction = {
+        type: "discovered",
+        paperId,
+        paperTitle,
+        hasPdf: Boolean(hasPdf)
+    };
     cancelActiveAssessment();
     const controller = new AbortController();
     activeAssessmentController = controller;
@@ -1347,7 +1933,8 @@ async function assessDiscoveredPaper(paperId, paperTitle, hasPdf) {
 
     resetAssessmentModal(paperTitle, hasPdf ? "full_pdf" : "abstract_only");
     try {
-        const data = await apiRequest(`${API}/papers/${encodeURIComponent(paperId)}/assess`, {
+        const query = forceRefresh ? "?force_refresh=true" : "";
+        const data = await apiRequest(`${API}/papers/${encodeURIComponent(paperId)}/assess${query}`, {
             method: "POST",
             signal: controller.signal
         });
@@ -1362,6 +1949,79 @@ async function assessDiscoveredPaper(paperId, paperTitle, hasPdf) {
     }
 }
 
+async function runUploadAssessment(title, idea, file, forceRefresh = false) {
+    const formData = new FormData();
+    if (title) formData.set("title", title);
+    if (idea) formData.set("idea", idea);
+    if (file) formData.set("file", file);
+    if (forceRefresh) formData.set("force_refresh", "true");
+
+    const displayTitle = title || (file ? file.name : idea.slice(0, 80));
+    const modeHint = file ? "full_pdf" : "abstract_only";
+    lastAssessmentAction = {
+        type: "upload",
+        title,
+        idea,
+        file,
+        displayTitle,
+        modeHint
+    };
+
+    const submitBtn = document.getElementById("assessUploadSubmit");
+    cancelActiveAssessment();
+    const controller = new AbortController();
+    activeAssessmentController = controller;
+    const requestId = activeAssessmentRequestId;
+
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Assessing...';
+    }
+    resetAssessmentModal(displayTitle, modeHint);
+
+    try {
+        const data = await apiRequest(`${API}/assess-upload`, {
+            method: "POST",
+            body: formData,
+            signal: controller.signal
+        });
+        if (requestId !== activeAssessmentRequestId) return;
+        renderAssessmentResult(data, displayTitle);
+    } catch (error) {
+        if (requestId !== activeAssessmentRequestId || error?.name === "AbortError") return;
+        showAssessmentError(error.message);
+    } finally {
+        if (requestId !== activeAssessmentRequestId) return;
+        activeAssessmentController = null;
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<i class="bi bi-cpu"></i> Run Assessment';
+        }
+    }
+}
+
+const assessmentRerunBtn = document.getElementById("assessmentRerunBtn");
+if (assessmentRerunBtn) {
+    assessmentRerunBtn.addEventListener("click", () => {
+        if (!lastAssessmentAction) return;
+        if (lastAssessmentAction.type === "discovered") {
+            assessDiscoveredPaper(
+                lastAssessmentAction.paperId,
+                lastAssessmentAction.paperTitle,
+                lastAssessmentAction.hasPdf,
+                true
+            );
+        } else if (lastAssessmentAction.type === "upload") {
+            runUploadAssessment(
+                lastAssessmentAction.title,
+                lastAssessmentAction.idea,
+                lastAssessmentAction.file,
+                true
+            );
+        }
+    });
+}
+
 const assessUploadForm = document.getElementById("assessUploadForm");
 if (assessUploadForm) {
     assessUploadForm.addEventListener("submit", async function (event) {
@@ -1371,7 +2031,6 @@ if (assessUploadForm) {
         const ideaInput = document.getElementById("assessIdea");
         const fileInput = document.getElementById("assessPdfFile");
         const inlineErr = document.getElementById("assessUploadError");
-        const submitBtn = document.getElementById("assessUploadSubmit");
 
         const title = titleInput.value.trim();
         const idea = ideaInput.value.trim();
@@ -1392,39 +2051,1305 @@ if (assessUploadForm) {
             return;
         }
 
-        const formData = new FormData();
-        if (title) formData.set("title", title);
-        if (idea) formData.set("idea", idea);
-        if (file) formData.set("file", file);
-
-        const displayTitle = title || (file ? file.name : idea.slice(0, 80));
-        const modeHint = file ? "full_pdf" : "abstract_only";
-
-        cancelActiveAssessment();
-        const controller = new AbortController();
-        activeAssessmentController = controller;
-        const requestId = activeAssessmentRequestId;
-
-        submitBtn.disabled = true;
-        submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Assessing...';
-        resetAssessmentModal(displayTitle, modeHint);
-
-        try {
-            const data = await apiRequest(`${API}/assess-upload`, {
-                method: "POST",
-                body: formData,
-                signal: controller.signal
-            });
-            if (requestId !== activeAssessmentRequestId) return;
-            renderAssessmentResult(data, displayTitle);
-        } catch (error) {
-            if (requestId !== activeAssessmentRequestId || error?.name === "AbortError") return;
-            showAssessmentError(error.message);
-        } finally {
-            if (requestId !== activeAssessmentRequestId) return;
-            activeAssessmentController = null;
-            submitBtn.disabled = false;
-            submitBtn.innerHTML = '<i class="bi bi-cpu"></i> Run Assessment';
-        }
+        await runUploadAssessment(title, idea, file, false);
     });
 }
+
+
+// ---------------- ASSESSMENT HISTORY MODAL ----------------
+
+let assessmentHistoryModalInstance = null;
+let activeHistoryController = null;
+
+function getAssessmentHistoryModal() {
+    const el = document.getElementById("assessmentHistoryModal");
+    if (!el || typeof bootstrap === "undefined") return null;
+    if (!assessmentHistoryModalInstance) {
+        assessmentHistoryModalInstance = new bootstrap.Modal(el);
+        el.addEventListener("hidden.bs.modal", () => {
+            if (activeHistoryController) {
+                activeHistoryController.abort();
+                activeHistoryController = null;
+            }
+        });
+    }
+    return assessmentHistoryModalInstance;
+}
+
+function formatHistoryTimestamp(isoString) {
+    if (!isoString) return "";
+    const dt = new Date(isoString);
+    if (Number.isNaN(dt.getTime())) return String(isoString);
+    return dt.toLocaleString(undefined, {
+        year: "numeric",
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+    });
+}
+
+function formatHistoryModeBadge(mode) {
+    const normalized = String(mode || "").toLowerCase();
+    if (normalized === "full_pdf") return { label: "Full PDF", cls: "badge-pdf-ready" };
+    if (normalized === "idea") return { label: "Idea", cls: "badge-open-access" };
+    return { label: "Abstract", cls: "badge-abstract-only" };
+}
+
+async function loadAssessmentHistory() {
+    const loadingEl = document.getElementById("assessmentHistoryLoading");
+    const errorEl = document.getElementById("assessmentHistoryError");
+    const emptyEl = document.getElementById("assessmentHistoryEmpty");
+    const listEl = document.getElementById("assessmentHistoryList");
+    const countEl = document.getElementById("assessmentHistoryCount");
+    if (!listEl) return;
+
+    if (activeHistoryController) {
+        activeHistoryController.abort();
+    }
+    const controller = new AbortController();
+    activeHistoryController = controller;
+
+    listEl.replaceChildren();
+    if (errorEl) {
+        errorEl.textContent = "";
+        errorEl.classList.add("d-none");
+    }
+    if (emptyEl) emptyEl.classList.add("d-none");
+    if (countEl) countEl.classList.add("d-none");
+    if (loadingEl) loadingEl.classList.remove("d-none");
+
+    try {
+        const data = await apiRequest(`${API}/assessments`, { signal: controller.signal });
+        if (activeHistoryController !== controller) return;
+        if (loadingEl) loadingEl.classList.add("d-none");
+
+        const items = Array.isArray(data.assessments) ? data.assessments : [];
+        if (countEl) {
+            countEl.textContent = String(items.length);
+            countEl.classList.remove("d-none");
+        }
+
+        if (!items.length) {
+            if (emptyEl) emptyEl.classList.remove("d-none");
+            return;
+        }
+
+        items.forEach(item => {
+            if (!item || typeof item !== "object" || !item.report_id) return;
+
+            const row = document.createElement("div");
+            row.className = "history-item";
+            row.setAttribute("role", "button");
+            row.setAttribute("tabindex", "0");
+
+            const main = document.createElement("div");
+            main.className = "history-main";
+
+            const titleEl = document.createElement("div");
+            titleEl.className = "history-title";
+            const rawTitle = String(item.title_or_idea || item.report_id).replace(/\s+/g, " ").trim();
+            titleEl.textContent = rawTitle.length > 110 ? `${rawTitle.slice(0, 107).trimEnd()}...` : rawTitle;
+            main.appendChild(titleEl);
+
+            const metaRow = document.createElement("div");
+            metaRow.className = "history-meta";
+
+            const modeInfo = formatHistoryModeBadge(item.assessment_mode);
+            const modeBadge = document.createElement("span");
+            modeBadge.className = `paper-badge ${modeInfo.cls}`;
+            modeBadge.textContent = modeInfo.label;
+            metaRow.appendChild(modeBadge);
+
+            const nScore = item.novelty_score !== null && item.novelty_score !== undefined ? `${item.novelty_score}/10` : "—";
+            const fScore = item.feasibility_score !== null && item.feasibility_score !== undefined ? `${item.feasibility_score}/10` : "—";
+            const scorePill = document.createElement("span");
+            scorePill.className = "history-score-pill";
+            scorePill.textContent = `N: ${nScore} · F: ${fScore}`;
+            metaRow.appendChild(scorePill);
+
+            if (item.provider) {
+                const provBadge = document.createElement("span");
+                provBadge.className = "history-provider-tag";
+                provBadge.textContent = String(item.provider);
+                metaRow.appendChild(provBadge);
+            }
+
+            const ts = formatHistoryTimestamp(item.created_at);
+            if (ts) {
+                const tsEl = document.createElement("span");
+                tsEl.className = "history-time";
+                tsEl.textContent = ts;
+                metaRow.appendChild(tsEl);
+            }
+
+            main.appendChild(metaRow);
+
+            const openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "btn btn-sm btn-outline-primary history-open-btn";
+            openBtn.textContent = "Open";
+
+            const handleOpen = () => {
+                loadSavedAssessment(String(item.report_id), rawTitle, String(item.assessment_mode || "abstract_only"));
+            };
+
+            openBtn.addEventListener("click", event => {
+                event.stopPropagation();
+                handleOpen();
+            });
+            row.addEventListener("click", handleOpen);
+            row.addEventListener("keydown", event => {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    handleOpen();
+                }
+            });
+
+            row.append(main, openBtn);
+            listEl.appendChild(row);
+        });
+    } catch (error) {
+        if (activeHistoryController !== controller || error?.name === "AbortError") return;
+        if (loadingEl) loadingEl.classList.add("d-none");
+        if (errorEl) {
+            errorEl.textContent = error.message || "Unable to load assessment history.";
+            errorEl.classList.remove("d-none");
+        }
+    } finally {
+        if (activeHistoryController === controller) {
+            activeHistoryController = null;
+        }
+    }
+}
+
+async function loadSavedAssessment(reportId, titleHint, modeHint) {
+    const historyModal = getAssessmentHistoryModal();
+    if (historyModal) historyModal.hide();
+
+    // Clear lastAssessmentAction so "Re-run Fresh" does not try to re-upload an unheld File.
+    lastAssessmentAction = null;
+    cancelActiveAssessment();
+    const controller = new AbortController();
+    activeAssessmentController = controller;
+    const requestId = activeAssessmentRequestId;
+
+    resetAssessmentModal(titleHint || reportId, modeHint);
+    const loadingText = document.getElementById("assessmentLoadingText");
+    if (loadingText) loadingText.textContent = "Loading saved assessment report...";
+
+    try {
+        const data = await apiRequest(`${API}/assessments/${encodeURIComponent(reportId)}`, {
+            method: "GET",
+            signal: controller.signal
+        });
+        if (requestId !== activeAssessmentRequestId) return;
+        if (data && typeof data === "object") {
+            data.cached = true;
+            if (!data.assessment_mode) {
+                data.assessment_mode = data.paper_facts ? "full_pdf" : "abstract_only";
+            }
+        }
+        renderAssessmentResult(data, titleHint || data.idea || reportId);
+    } catch (error) {
+        if (requestId !== activeAssessmentRequestId || error?.name === "AbortError") return;
+        showAssessmentError(error.message || "Unable to load saved assessment.");
+    } finally {
+        if (requestId !== activeAssessmentRequestId) return;
+        activeAssessmentController = null;
+    }
+}
+
+const openHistoryBtn = document.getElementById("openAssessmentHistoryBtn");
+if (openHistoryBtn) {
+    openHistoryBtn.addEventListener("click", () => {
+        const modal = getAssessmentHistoryModal();
+        if (modal) modal.show();
+        loadAssessmentHistory();
+    });
+}
+
+const refreshHistoryBtn = document.getElementById("refreshAssessmentHistoryBtn");
+if (refreshHistoryBtn) {
+    refreshHistoryBtn.addEventListener("click", loadAssessmentHistory);
+}
+
+
+// ---------------- INTERACTIVE RELATION GRAPH (FULL-CANVAS HTML CARDS + SVG EDGES) ----------------
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const graphState = {
+    data: null,
+    title: "",
+    activeView: "report",
+    expandedBranches: new Set(),
+    expandedDetails: new Set(),
+    hoveredNodeId: null,
+    fullscreen: false,
+    panX: 36,
+    panY: 36,
+    scale: 1,
+    dragging: false,
+    dragStartX: 0,
+    dragStartY: 0,
+    origPanX: 0,
+    origPanY: 0,
+    model: null,
+    lastPositions: new Map(),
+    lastEdges: [],
+    eventsBound: false
+};
+
+function _svgEl(tag, attrs = {}) {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => {
+        el.setAttribute(k, String(v));
+    });
+    return el;
+}
+
+function _truncateLabel(text, maxLen = 40) {
+    const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+    if (cleaned.length <= maxLen) return cleaned;
+    return `${cleaned.slice(0, Math.max(0, maxLen - 1)).trimEnd()}…`;
+}
+
+function _relationColor(relation) {
+    const r = String(relation || "").toLowerCase();
+    if (r === "novel") return { stroke: "#198754", fill: "#EAF7F0", text: "#146C43" };
+    if (r === "supported") return { stroke: "#4569F5", fill: "#EEF3FF", text: "#1D4ED8" };
+    if (r === "overlaps" || r === "contradicts") return { stroke: "#DC3545", fill: "#FDF0F2", text: "#B02A37" };
+    return { stroke: "#D97706", fill: "#FFF8EB", text: "#9A5B00" };
+}
+
+function _factorColor(factorName, rating) {
+    const r = String(rating || "").toLowerCase();
+    const isRisk = String(factorName || "").toLowerCase() === "technical_risk";
+    const good = isRisk ? r === "low" : r === "high";
+    const bad = isRisk ? r === "high" : r === "low";
+    if (good) return { stroke: "#198754", fill: "#EAF7F0", text: "#146C43" };
+    if (bad) return { stroke: "#DC3545", fill: "#FDF0F2", text: "#B02A37" };
+    return { stroke: "#D97706", fill: "#FFF8EB", text: "#9A5B00" };
+}
+
+function _severityColor(severity) {
+    const s = String(severity || "").toLowerCase();
+    if (s === "high") return { stroke: "#DC3545", fill: "#FDF0F2", text: "#B02A37" };
+    if (s === "medium") return { stroke: "#D97706", fill: "#FFF8EB", text: "#9A5B00" };
+    return { stroke: "#4569F5", fill: "#EEF3FF", text: "#1D4ED8" };
+}
+
+function _prefersReducedMotion() {
+    return typeof window !== "undefined"
+        && window.matchMedia
+        && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function buildGraphModel(data, titleHint) {
+    const novelty = data.novelty_assessment || data.novelty || {};
+    const feasibility = data.feasibility_assessment || data.feasibility || {};
+    const gapsBlock = data.gaps || {};
+    const gapItems = Array.isArray(gapsBlock.gaps) ? gapsBlock.gaps : [];
+    const factors = Array.isArray(feasibility.factors) ? feasibility.factors : [];
+
+    const inputClaims = Array.isArray(data.input_claims) ? data.input_claims : [];
+    const claimLinks = Array.isArray(data.claim_evidence_links) ? data.claim_evidence_links : [];
+    const evidenceFacts = Array.isArray(data.evidence_facts) ? data.evidence_facts : [];
+
+    const claimsById = new Map();
+    inputClaims.forEach(c => {
+        if (c && c.claim_id) claimsById.set(String(c.claim_id).trim(), c);
+    });
+    const linksByClaim = new Map();
+    claimLinks.forEach(l => {
+        if (l && l.claim_id) linksByClaim.set(String(l.claim_id).trim(), l);
+    });
+    const retrievedByPaperId = buildRetrievedMetaMap(data.retrieved_evidence);
+    const factsById = new Map();
+    evidenceFacts.forEach(f => {
+        if (f && f.evidence_id) factsById.set(String(f.evidence_id).trim(), enrichEvidenceFact(f, retrievedByPaperId));
+    });
+
+    const orderedClaimIds = inputClaims.length
+        ? inputClaims.map(c => String(c.claim_id || "").trim()).filter(Boolean)
+        : claimLinks.map(l => String(l.claim_id || "").trim()).filter(Boolean);
+
+    const nScore = novelty.novelty_score !== undefined && novelty.novelty_score !== null ? `${novelty.novelty_score}/10` : "—";
+    const fScore = feasibility.feasibility_score !== undefined && feasibility.feasibility_score !== null ? `${feasibility.feasibility_score}/10` : "—";
+    const modeLabel = data.assessment_mode === "full_pdf" ? "Full PDF" : "Abstract Only";
+
+    const nodes = new Map();
+    const childrenById = new Map();
+    const parentById = new Map();
+
+    const addNode = node => {
+        nodes.set(node.id, node);
+        childrenById.set(node.id, []);
+    };
+    const addChild = (parentId, childId, edgeLabel = "", edgeColor = "#7C74A8") => {
+        if (!childrenById.has(parentId)) childrenById.set(parentId, []);
+        childrenById.get(parentId).push({ id: childId, label: edgeLabel, color: edgeColor });
+        parentById.set(childId, parentId);
+    };
+
+    addNode({
+        id: "root",
+        kind: "root",
+        width: 264,
+        style: { stroke: "#49318F", fill: "#241B45", text: "#FFFFFF", sub: "#C7D2FE" },
+        payload: {
+            badge: modeLabel,
+            title: String(titleHint || data.idea || "Assessment"),
+            sublabel: `N: ${nScore} · F: ${fScore}`,
+            body: novelty.core_verdict || "",
+            summary: data.traceability_summary || ""
+        }
+    });
+
+    // Level 1 groups
+    addNode({
+        id: "grp:claims",
+        kind: "group",
+        width: 224,
+        style: { stroke: "#49318F", fill: "#EFEDFF", text: "#241B45", sub: "#5C587A" },
+        payload: {
+            badge: "Claims",
+            title: "Claims (U#)",
+            sublabel: `${orderedClaimIds.length} auditable claim${orderedClaimIds.length === 1 ? "" : "s"}`
+        }
+    });
+    addChild("root", "grp:claims", "", "#6D5CAE");
+
+    addNode({
+        id: "grp:feasibility",
+        kind: "group",
+        width: 224,
+        style: { stroke: "#4569F5", fill: "#EEF3FF", text: "#1E293B", sub: "#475569" },
+        payload: {
+            badge: "Feasibility",
+            title: `Feasibility (${factors.length} Axes)`,
+            sublabel: `${fScore} · ${formatAssessmentLabel(feasibility.overall_feasibility || "—")}`
+        }
+    });
+    addChild("root", "grp:feasibility", "", "#4569F5");
+
+    addNode({
+        id: "grp:gaps",
+        kind: "group",
+        width: 224,
+        style: { stroke: "#D97706", fill: "#FFF8EB", text: "#78350F", sub: "#9A5B00" },
+        payload: {
+            badge: "Gaps",
+            title: "Research Gaps",
+            sublabel: `${gapItems.length} grounded gap${gapItems.length === 1 ? "" : "s"}`
+        }
+    });
+    addChild("root", "grp:gaps", "", "#D97706");
+
+    // Level 2: Claims (U#) -> Level 3: Linked Evidence (P#)
+    orderedClaimIds.forEach(cid => {
+        const claim = claimsById.get(cid) || {};
+        const link = linksByClaim.get(cid) || {};
+        const rel = String(link.relation || "unverified").toLowerCase();
+        const col = _relationColor(rel);
+        const allSpans = Array.isArray(link.supporting_spans) ? link.supporting_spans : [];
+        const uSpans = allSpans.filter(
+            sp => sp && typeof sp === "object" && (sp.source === "uploaded_pdf" || String(sp.ref_id || "").trim() === cid)
+        );
+        const cat = claim.category ? formatAssessmentLabel(claim.category) : "Claim";
+        const claimText = String(claim.text || "Claim text unavailable.");
+
+        const nodeId = `claim:${cid}`;
+        addNode({
+            id: nodeId,
+            kind: "claim",
+            width: 300,
+            style: { stroke: col.stroke, fill: col.fill, text: "#242044", sub: col.text },
+            payload: {
+                badge: cid,
+                category: cat,
+                section: cleanSectionLabel(claim.section),
+                page: claim.page,
+                title: claimText,
+                relation: rel,
+                score_impact: link.score_impact || "neutral",
+                rationale: link.rationale || "",
+                spans: uSpans
+            }
+        });
+        addChild("grp:claims", nodeId, "", col.stroke);
+
+        const eids = Array.isArray(link.evidence_ids) ? link.evidence_ids : [];
+        eids.forEach(rawEid => {
+            const eid = String(rawEid || "").trim();
+            if (!eid) return;
+            const fact = factsById.get(eid) || {};
+            const pSpans = allSpans.filter(
+                sp => sp && typeof sp === "object" && sp.source === "evidence_paper" && String(sp.ref_id || "").trim() === eid
+            );
+            const evSource = String(fact.source || "");
+            const evSec = cleanSectionLabel(fact.section, evSource);
+            const titleStr = fact.title || fact.paper_id || eid;
+
+            const pNodeId = `ev:${cid}:${eid}`;
+            addNode({
+                id: pNodeId,
+                kind: "evidence",
+                width: 320,
+                style: { stroke: col.stroke, fill: "#FFFFFF", text: "#242044", sub: "#6B6688" },
+                payload: {
+                    badge: eid,
+                    title: String(titleStr),
+                    paper_id: fact.paper_id || "",
+                    year: fact.year,
+                    source: evSource,
+                    section: evSec,
+                    page: fact.page,
+                    doi: fact.doi || "",
+                    url: fact.url || "",
+                    body: fact.fact || "",
+                    relation: rel,
+                    score_impact: link.score_impact || "neutral",
+                    rationale: link.rationale || "",
+                    spans: pSpans
+                }
+            });
+            addChild(nodeId, pNodeId, rel, col.stroke);
+        });
+    });
+
+    // Level 2: Feasibility factors
+    factors.forEach((factor, idx) => {
+        if (!factor || typeof factor !== "object") return;
+        const fname = String(factor.factor || `factor_${idx + 1}`);
+        const rating = String(factor.rating || "medium");
+        const col = _factorColor(fname, rating);
+        const fNodeId = `fea:${idx}`;
+        addNode({
+            id: fNodeId,
+            kind: "factor",
+            width: 310,
+            style: { stroke: col.stroke, fill: col.fill, text: "#242044", sub: col.text },
+            payload: {
+                badge: formatAssessmentLabel(rating),
+                title: formatAssessmentLabel(fname),
+                rating: formatAssessmentLabel(rating),
+                isRisk: fname === "technical_risk",
+                body: factor.reasoning || "",
+                mitigation: factor.mitigation || "",
+                spans: Array.isArray(factor.supporting_spans) ? factor.supporting_spans : []
+            }
+        });
+        addChild("grp:feasibility", fNodeId, rating, col.stroke);
+    });
+
+    // Level 2: Research gaps
+    gapItems.forEach((gap, idx) => {
+        if (!gap || typeof gap !== "object") return;
+        const sev = String(gap.severity || "medium");
+        const col = _severityColor(sev);
+        const gNodeId = `gap:${idx}`;
+        const gTitle = String(gap.title || formatAssessmentLabel(gap.gap_type || "Research Gap"));
+        addNode({
+            id: gNodeId,
+            kind: "gap",
+            width: 300,
+            style: { stroke: col.stroke, fill: col.fill, text: "#242044", sub: col.text },
+            payload: {
+                badge: formatAssessmentLabel(gap.gap_type || "Gap"),
+                severity: formatAssessmentLabel(sev),
+                title: gTitle,
+                body: gap.description || "",
+                secondary: gap.suggested_direction ? `Direction: ${gap.suggested_direction}` : ""
+            }
+        });
+        addChild("grp:gaps", gNodeId, sev, col.stroke);
+    });
+
+    return { nodes, childrenById, parentById };
+}
+
+function _buildGraphCardContent(node, isBranchExpanded, isDetailExpanded, childCount) {
+    const p = node.payload || {};
+    const card = document.createElement("div");
+    card.className = `graph-card graph-kind-${node.kind}${isDetailExpanded ? " is-expanded" : ""}`;
+    card.dataset.nodeId = node.id;
+    card.style.width = `${node.width}px`;
+    card.style.borderColor = node.style.stroke;
+    card.style.background = node.style.fill;
+    card.style.color = node.style.text;
+    if (node.kind === "root") {
+        card.classList.add("is-root");
+    }
+
+    const head = document.createElement("div");
+    head.className = "graph-card-head";
+
+    const badgesWrap = document.createElement("div");
+    badgesWrap.className = "graph-card-badges";
+
+    if (p.badge) {
+        const b = document.createElement("span");
+        b.className = node.kind === "root" ? "graph-pill graph-pill-root" : "graph-pill";
+        if (node.kind !== "root") {
+            b.style.background = node.style.stroke;
+            b.style.color = "#FFFFFF";
+        }
+        b.textContent = String(p.badge);
+        badgesWrap.appendChild(b);
+    }
+
+    if (p.category) {
+        const c = document.createElement("span");
+        c.className = "graph-sub-pill";
+        c.textContent = String(p.category);
+        badgesWrap.appendChild(c);
+    }
+
+    if (node.kind === "claim" && p.relation) {
+        const rc = _relationColor(p.relation);
+        const rb = document.createElement("span");
+        rb.className = "graph-sub-pill";
+        rb.style.color = rc.text;
+        rb.style.borderColor = rc.stroke;
+        rb.textContent = formatAssessmentLabel(p.relation);
+        badgesWrap.appendChild(rb);
+    }
+
+    if (node.kind === "factor" && p.isRisk) {
+        const rk = document.createElement("span");
+        rk.className = "graph-sub-pill";
+        rk.textContent = "low risk = good";
+        badgesWrap.appendChild(rk);
+    }
+
+    if (node.kind === "gap" && p.severity) {
+        const sv = document.createElement("span");
+        sv.className = "graph-sub-pill";
+        sv.textContent = String(p.severity);
+        badgesWrap.appendChild(sv);
+    }
+
+    head.appendChild(badgesWrap);
+
+    if (node.kind !== "root" && (childCount > 0 || node.kind === "evidence" || node.kind === "factor" || node.kind === "gap")) {
+        const toggle = document.createElement("span");
+        toggle.className = "graph-toggle-chip";
+        toggle.style.borderColor = node.style.stroke;
+        toggle.style.color = isBranchExpanded || isDetailExpanded ? "#FFFFFF" : node.style.stroke;
+        toggle.style.background = isBranchExpanded || isDetailExpanded ? node.style.stroke : "#FFFFFF";
+        toggle.textContent = childCount > 0
+            ? (isBranchExpanded ? "−" : `+${childCount}`)
+            : (isDetailExpanded ? "−" : "+");
+        head.appendChild(toggle);
+    }
+
+    card.appendChild(head);
+
+    const titleEl = document.createElement("div");
+    titleEl.className = "graph-card-title";
+    titleEl.textContent = (isDetailExpanded || node.kind === "root" || node.kind === "group")
+        ? _truncateLabel(p.title, node.kind === "root" ? 68 : 220)
+        : _truncateLabel(p.title, node.kind === "evidence" ? 64 : 60);
+    card.appendChild(titleEl);
+
+    if (p.sublabel) {
+        const sub = document.createElement("div");
+        sub.className = "graph-card-sub";
+        sub.style.color = node.style.sub || "#6B6688";
+        sub.textContent = String(p.sublabel);
+        card.appendChild(sub);
+    }
+
+    // Always show metadata + verified quote directly inside P# evidence cards
+    if (node.kind === "evidence") {
+        const metaParts = [];
+        if (p.year !== undefined && p.year !== null && p.year !== "") metaParts.push(String(p.year));
+        if (p.source) {
+            metaParts.push(p.source === "openalex" ? "OpenAlex" : p.source === "chromadb" ? "ChromaDB" : String(p.source));
+        }
+        const secLabel = cleanSectionLabel(p.section, p.source);
+        if (secLabel) metaParts.push(secLabel);
+        const pageLabel = cleanPageLabel(p.page);
+        if (pageLabel) metaParts.push(pageLabel);
+        if (metaParts.length) {
+            const meta = document.createElement("div");
+            meta.className = "graph-card-sub";
+            meta.textContent = metaParts.join(" · ");
+            card.appendChild(meta);
+        }
+        const doiLink = buildDoiLinkEl(p.doi, "graph-doi-link");
+        if (doiLink) {
+            card.appendChild(doiLink);
+        } else {
+            const fallbackLink = buildSourceLinkEl(p.url, p.paper_id, p.source, "graph-doi-link");
+            if (fallbackLink) card.appendChild(fallbackLink);
+        }
+        const pSpansEl = buildSupportingSpansEl(p.spans, {
+            inline: true,
+            hideRef: true,
+            source: p.source || ""
+        });
+        if (pSpansEl) {
+            card.appendChild(pSpansEl);
+        } else if (isDetailExpanded && p.body) {
+            const body = document.createElement("div");
+            body.className = "graph-card-body";
+            body.textContent = _truncateLabel(p.body, 280);
+            card.appendChild(body);
+        }
+    }
+
+    // Expanded details inline inside the node card (no separate side panel)
+    if (isDetailExpanded) {
+        if (node.kind === "claim") {
+            const uSpansEl = buildSupportingSpansEl(p.spans, { inline: true, hideRef: true });
+            if (uSpansEl) card.appendChild(uSpansEl);
+            if (p.rationale) {
+                const rat = document.createElement("div");
+                rat.className = "graph-card-body";
+                const lbl = document.createElement("strong");
+                lbl.textContent = "Rationale: ";
+                rat.append(lbl, document.createTextNode(String(p.rationale)));
+                card.appendChild(rat);
+            }
+        } else if (node.kind === "evidence") {
+            if (p.rationale) {
+                const rat = document.createElement("div");
+                rat.className = "graph-card-body";
+                const lbl = document.createElement("strong");
+                lbl.textContent = "Rationale: ";
+                rat.append(lbl, document.createTextNode(String(p.rationale)));
+                card.appendChild(rat);
+            }
+        } else if (node.kind === "factor") {
+            if (p.body) {
+                const body = document.createElement("div");
+                body.className = "graph-card-body";
+                body.textContent = String(p.body);
+                card.appendChild(body);
+            }
+            if (p.mitigation) {
+                const mit = document.createElement("div");
+                mit.className = "graph-card-body";
+                const lbl = document.createElement("strong");
+                lbl.textContent = "Mitigation: ";
+                mit.append(lbl, document.createTextNode(String(p.mitigation)));
+                card.appendChild(mit);
+            }
+            const fSpansEl = buildSupportingSpansEl(p.spans, { inline: true, hideRef: false });
+            if (fSpansEl) {
+                card.appendChild(fSpansEl);
+            } else {
+                const emptySpan = document.createElement("div");
+                emptySpan.className = "graph-card-body graph-card-muted";
+                emptySpan.textContent = "No direct quote span attached";
+                card.appendChild(emptySpan);
+            }
+        } else if (node.kind === "gap") {
+            if (p.body) {
+                const body = document.createElement("div");
+                body.className = "graph-card-body";
+                body.textContent = String(p.body);
+                card.appendChild(body);
+            }
+            if (p.secondary) {
+                const sec = document.createElement("div");
+                sec.className = "graph-card-body graph-card-muted";
+                sec.textContent = String(p.secondary);
+                card.appendChild(sec);
+            }
+        } else if (node.kind === "root" && p.body) {
+            const body = document.createElement("div");
+            body.className = "graph-card-body graph-card-root-body";
+            body.textContent = _truncateLabel(p.body, 220);
+            card.appendChild(body);
+        }
+    }
+
+    return card;
+}
+
+function layoutVisibleGraph(model, heightMap = new Map()) {
+    const colGap = 82;
+    const colWidths = [264, 224, 310, 320];
+    const colX = [
+        0,
+        colWidths[0] + colGap,
+        colWidths[0] + colGap + colWidths[1] + colGap,
+        colWidths[0] + colGap + colWidths[1] + colGap + colWidths[2] + colGap
+    ];
+    const vGap = 20;
+    const positions = new Map();
+    const visibleEdges = [];
+
+    function nodeHeight(node) {
+        return heightMap.get(node.id) || (node.kind === "root" ? 84 : node.kind === "group" ? 68 : 88);
+    }
+
+    function placeSubtree(nodeId, depth, yStart) {
+        const node = model.nodes.get(nodeId);
+        if (!node) return { height: 0 };
+        const nh = nodeHeight(node);
+        const kids = model.childrenById.get(nodeId) || [];
+        const isExpanded = nodeId === "root" || graphState.expandedBranches.has(nodeId);
+
+        if (!isExpanded || !kids.length) {
+            positions.set(nodeId, { x: colX[Math.min(depth, colX.length - 1)], y: yStart, h: nh });
+            return { height: nh };
+        }
+
+        let cursorY = yStart;
+        const childCenters = [];
+        kids.forEach((edge, idx) => {
+            if (idx > 0) cursorY += vGap;
+            const res = placeSubtree(edge.id, depth + 1, cursorY);
+            const cPos = positions.get(edge.id);
+            if (cPos) {
+                childCenters.push(cPos.y + cPos.h / 2);
+                visibleEdges.push({ from: nodeId, to: edge.id, label: edge.label, color: edge.color });
+            }
+            cursorY += res.height;
+        });
+
+        const childrenSpan = cursorY - yStart;
+        const centerY = childCenters.length
+            ? (childCenters[0] + childCenters[childCenters.length - 1]) / 2
+            : yStart + nh / 2;
+        const nodeY = Math.max(yStart, centerY - nh / 2);
+        const blockHeight = Math.max(childrenSpan, nh);
+        positions.set(nodeId, {
+            x: colX[Math.min(depth, colX.length - 1)],
+            y: nodeY,
+            h: nh
+        });
+        return { height: blockHeight };
+    }
+
+    placeSubtree("root", 0, 0);
+    return { positions, visibleEdges };
+}
+
+function _collectVisibleIds(model) {
+    const ids = [];
+    function walk(nodeId) {
+        const node = model.nodes.get(nodeId);
+        if (!node) return;
+        ids.push(nodeId);
+        const isExpanded = nodeId === "root" || graphState.expandedBranches.has(nodeId);
+        if (!isExpanded) return;
+        const kids = model.childrenById.get(nodeId) || [];
+        kids.forEach(edge => walk(edge.id));
+    }
+    walk("root");
+    return ids;
+}
+
+function _collectBranchSet(nodeId, model) {
+    const set = new Set();
+    if (!nodeId || !model) return set;
+    set.add(nodeId);
+    let cur = nodeId;
+    while (model.parentById.has(cur)) {
+        cur = model.parentById.get(cur);
+        set.add(cur);
+    }
+    function walkDown(id) {
+        const kids = model.childrenById.get(id) || [];
+        kids.forEach(k => {
+            set.add(k.id);
+            walkDown(k.id);
+        });
+    }
+    walkDown(nodeId);
+    return set;
+}
+
+function _applyBranchHighlight() {
+    const svg = document.getElementById("assessmentRelationSvg");
+    const layer = document.getElementById("graphNodesLayer");
+    if (!svg || !layer || !graphState.model) return;
+    const hovered = graphState.hoveredNodeId;
+    const branch = hovered ? _collectBranchSet(hovered, graphState.model) : null;
+
+    svg.querySelectorAll(".graph-edge-path").forEach(path => {
+        const active = branch && branch.has(path.dataset.from) && branch.has(path.dataset.to);
+        path.classList.toggle("is-highlighted", Boolean(active));
+        path.classList.toggle("is-dimmed", Boolean(branch && !active));
+    });
+    svg.querySelectorAll(".graph-edge-pill-group").forEach(grp => {
+        const active = branch && branch.has(grp.dataset.from) && branch.has(grp.dataset.to);
+        grp.classList.toggle("is-highlighted", Boolean(active));
+        grp.classList.toggle("is-dimmed", Boolean(branch && !active));
+    });
+    layer.querySelectorAll(".graph-card").forEach(card => {
+        const active = branch && branch.has(card.dataset.nodeId);
+        card.classList.toggle("is-branch-dim", Boolean(branch && !active));
+    });
+}
+
+function _applyWorldTransform(animate = true) {
+    const world = document.getElementById("graphWorld");
+    if (!world) return;
+    const useAnim = animate && !_prefersReducedMotion() && !graphState.dragging;
+    world.classList.toggle("is-animating", useAnim);
+    world.style.transform = `translate(${graphState.panX}px, ${graphState.panY}px) scale(${graphState.scale})`;
+}
+
+function renderRelationGraph(options = {}) {
+    const svg = document.getElementById("assessmentRelationSvg");
+    const layer = document.getElementById("graphNodesLayer");
+    if (!svg || !layer || !graphState.model) return;
+
+    const visibleIds = _collectVisibleIds(graphState.model);
+    const visibleSet = new Set(visibleIds);
+
+    const existingCards = new Map();
+    layer.querySelectorAll(".graph-card").forEach(el => {
+        existingCards.set(el.dataset.nodeId, el);
+    });
+    existingCards.forEach((el, id) => {
+        if (!visibleSet.has(id)) el.remove();
+    });
+
+    const cardEls = new Map();
+    visibleIds.forEach(nodeId => {
+        const node = graphState.model.nodes.get(nodeId);
+        if (!node) return;
+        const kids = graphState.model.childrenById.get(nodeId) || [];
+        const isBranchExpanded = graphState.expandedBranches.has(nodeId);
+        const isDetailExpanded = graphState.expandedDetails.has(nodeId);
+
+        const freshCard = _buildGraphCardContent(node, isBranchExpanded, isDetailExpanded, kids.length);
+        const prevCard = existingCards.get(nodeId);
+
+        if (prevCard) {
+            freshCard.style.transform = prevCard.style.transform;
+            prevCard.replaceWith(freshCard);
+        } else {
+            freshCard.classList.add("is-entering");
+            layer.appendChild(freshCard);
+        }
+
+        freshCard.addEventListener("click", event => {
+            event.stopPropagation();
+            let focusOptions;
+            if (nodeId === "root") {
+                if (graphState.expandedDetails.has("root")) graphState.expandedDetails.delete("root");
+                else graphState.expandedDetails.add("root");
+                focusOptions = { focusNodeIds: [nodeId], keepZoomIfFits: true };
+            } else if (kids.length > 0) {
+                const opening = !graphState.expandedBranches.has(nodeId);
+                if (opening) {
+                    graphState.expandedBranches.add(nodeId);
+                    if (node.kind === "claim") graphState.expandedDetails.add(nodeId);
+                    focusOptions = { focusNodeIds: [nodeId, ...kids.map(k => k.id)] };
+                } else {
+                    graphState.expandedBranches.delete(nodeId);
+                    if (node.kind === "claim") graphState.expandedDetails.delete(nodeId);
+                    focusOptions = { collapseCenterId: nodeId };
+                }
+            } else {
+                if (graphState.expandedDetails.has(nodeId)) graphState.expandedDetails.delete(nodeId);
+                else graphState.expandedDetails.add(nodeId);
+                focusOptions = { focusNodeIds: [nodeId], keepZoomIfFits: true };
+            }
+            renderRelationGraph(focusOptions);
+        });
+
+        freshCard.addEventListener("mouseenter", () => {
+            graphState.hoveredNodeId = nodeId;
+            _applyBranchHighlight();
+        });
+        freshCard.addEventListener("mouseleave", () => {
+            if (graphState.hoveredNodeId === nodeId) {
+                graphState.hoveredNodeId = null;
+                _applyBranchHighlight();
+            }
+        });
+
+        cardEls.set(nodeId, freshCard);
+    });
+
+    const heightMap = new Map();
+    cardEls.forEach((el, id) => {
+        heightMap.set(id, Math.max(56, el.offsetHeight || 72));
+    });
+
+    const { positions, visibleEdges } = layoutVisibleGraph(graphState.model, heightMap);
+
+    let maxX = 1200;
+    let maxY = 600;
+    positions.forEach((pos, id) => {
+        const node = graphState.model.nodes.get(id);
+        if (!node) return;
+        maxX = Math.max(maxX, pos.x + node.width + 120);
+        maxY = Math.max(maxY, pos.y + pos.h + 120);
+    });
+    svg.setAttribute("width", String(maxX));
+    svg.setAttribute("height", String(maxY));
+    svg.setAttribute("viewBox", `0 0 ${maxX} ${maxY}`);
+
+    const prevEdgeKeys = new Set(graphState.lastEdges.map(e => `${e.from}->${e.to}`));
+    positions.forEach((pos, id) => {
+        const el = cardEls.get(id);
+        if (!el) return;
+        const applyPos = () => {
+            el.style.transform = `translate(${pos.x}px, ${pos.y}px)`;
+            el.classList.remove("is-entering");
+        };
+        if (el.classList.contains("is-entering") && !_prefersReducedMotion()) {
+            const parentId = graphState.model.parentById.get(id);
+            const startPos = (parentId && positions.get(parentId)) || pos;
+            el.style.transform = `translate(${startPos.x + 20}px, ${startPos.y}px)`;
+            requestAnimationFrame(applyPos);
+        } else {
+            applyPos();
+        }
+    });
+
+    svg.replaceChildren();
+    visibleEdges.forEach(edge => {
+        const fromNode = graphState.model.nodes.get(edge.from);
+        const p1 = positions.get(edge.from);
+        const p2 = positions.get(edge.to);
+        if (!fromNode || !p1 || !p2) return;
+
+        const x1 = p1.x + fromNode.width;
+        const y1 = p1.y + p1.h / 2;
+        const x2 = p2.x;
+        const y2 = p2.y + p2.h / 2;
+        const dx = Math.max(40, (x2 - x1) * 0.5);
+
+        const isNew = !prevEdgeKeys.has(`${edge.from}->${edge.to}`);
+        const path = _svgEl("path", {
+            d: `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`,
+            class: `graph-edge-path${isNew ? " is-drawing" : ""}`,
+            stroke: edge.color || "#8E86B8",
+            "data-from": edge.from,
+            "data-to": edge.to
+        });
+        svg.appendChild(path);
+
+        if (isNew && !_prefersReducedMotion() && typeof path.getTotalLength === "function") {
+            try {
+                const len = Math.max(1, path.getTotalLength());
+                path.style.strokeDasharray = `${len}`;
+                path.style.strokeDashoffset = `${len}`;
+                requestAnimationFrame(() => {
+                    path.style.strokeDashoffset = "0";
+                });
+            } catch {
+                // Safe fallback if element isn't measured yet
+            }
+        }
+
+        if (edge.label) {
+            const mx = (x1 + x2) / 2;
+            const my = (y1 + y2) / 2;
+            const textStr = formatAssessmentLabel(edge.label);
+            const pillW = Math.max(58, textStr.length * 6.4 + 14);
+            const grp = _svgEl("g", {
+                class: `graph-edge-pill-group${isNew ? " is-fading-in" : ""}`,
+                "data-from": edge.from,
+                "data-to": edge.to
+            });
+            grp.appendChild(
+                _svgEl("rect", {
+                    x: mx - pillW / 2,
+                    y: my - 9.5,
+                    width: pillW,
+                    height: 19,
+                    rx: 9.5,
+                    fill: "#FFFFFF",
+                    stroke: edge.color || "#8E86B8",
+                    "stroke-width": 1.2
+                })
+            );
+            const lbl = _svgEl("text", {
+                x: mx,
+                y: my + 3.5,
+                "text-anchor": "middle",
+                "font-size": 9.5,
+                "font-weight": 700,
+                fill: edge.color || "#35216F"
+            });
+            lbl.textContent = textStr;
+            grp.appendChild(lbl);
+            svg.appendChild(grp);
+        }
+    });
+
+    graphState.lastPositions = positions;
+    graphState.lastEdges = visibleEdges;
+    _applyBranchHighlight();
+
+    if (options.autoFit) {
+        fitGraphToCanvas(true);
+    } else if (Array.isArray(options.focusNodeIds) && options.focusNodeIds.length) {
+        focusNodesInCanvas(options.focusNodeIds, {
+            keepZoomIfFits: Boolean(options.keepZoomIfFits),
+            animate: true
+        });
+    } else if (options.collapseCenterId) {
+        focusNodesInCanvas([options.collapseCenterId], {
+            keepZoomIfFits: true,
+            animate: true
+        });
+    } else {
+        _applyWorldTransform(false);
+    }
+}
+
+function focusNodesInCanvas(nodeIds, options = {}) {
+    const wrap = document.getElementById("graphCanvasWrap");
+    if (!wrap || !graphState.model || !graphState.lastPositions) return;
+
+    const ids = Array.isArray(nodeIds) ? nodeIds : [nodeIds];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    ids.forEach(id => {
+        const pos = graphState.lastPositions.get(id);
+        const node = graphState.model.nodes.get(id);
+        if (!pos || !node) return;
+        minX = Math.min(minX, pos.x);
+        minY = Math.min(minY, pos.y);
+        maxX = Math.max(maxX, pos.x + node.width);
+        maxY = Math.max(maxY, pos.y + pos.h);
+    });
+    if (!Number.isFinite(minX)) return;
+
+    const rect = wrap.getBoundingClientRect();
+    const cw = rect.width || 960;
+    const ch = rect.height || 620;
+    const pad = 60;
+    const bw = Math.max(1, maxX - minX);
+    const bh = Math.max(1, maxY - minY);
+    const maxZoom = 1.15;
+    const minZoom = 0.42;
+
+    if (options.keepZoomIfFits) {
+        const sx1 = minX * graphState.scale + graphState.panX;
+        const sy1 = minY * graphState.scale + graphState.panY;
+        const sx2 = maxX * graphState.scale + graphState.panX;
+        const sy2 = maxY * graphState.scale + graphState.panY;
+        const fitsComfortably = sx1 >= pad && sy1 >= pad && sx2 <= cw - pad && sy2 <= ch - pad;
+        if (fitsComfortably) {
+            _applyWorldTransform(false);
+            return;
+        }
+        const fitScale = Math.min((cw - pad * 2) / bw, (ch - pad * 2) / bh);
+        const targetScale = Math.min(maxZoom, Math.max(minZoom, Math.min(graphState.scale, fitScale)));
+        graphState.scale = targetScale;
+        graphState.panX = (cw - bw * targetScale) / 2 - minX * targetScale;
+        graphState.panY = (ch - bh * targetScale) / 2 - minY * targetScale;
+        _applyWorldTransform(options.animate !== false);
+        return;
+    }
+
+    const scale = Math.min(maxZoom, Math.max(minZoom, Math.min((cw - pad * 2) / bw, (ch - pad * 2) / bh)));
+    graphState.scale = scale;
+    graphState.panX = (cw - bw * scale) / 2 - minX * scale;
+    graphState.panY = (ch - bh * scale) / 2 - minY * scale;
+    _applyWorldTransform(options.animate !== false);
+}
+
+function fitGraphToCanvas(animate = true) {
+    const wrap = document.getElementById("graphCanvasWrap");
+    if (!wrap || !graphState.model) return;
+    if (!graphState.lastPositions || !graphState.lastPositions.size) {
+        renderRelationGraph({ autoFit: false });
+    }
+    const positions = graphState.lastPositions;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    positions.forEach((pos, id) => {
+        const node = graphState.model.nodes.get(id);
+        if (!node) return;
+        minX = Math.min(minX, pos.x);
+        minY = Math.min(minY, pos.y);
+        maxX = Math.max(maxX, pos.x + node.width);
+        maxY = Math.max(maxY, pos.y + pos.h);
+    });
+    if (!Number.isFinite(minX)) return;
+
+    const rect = wrap.getBoundingClientRect();
+    const cw = rect.width || 960;
+    const ch = rect.height || 620;
+    const pad = 42;
+    const bw = Math.max(1, maxX - minX);
+    const bh = Math.max(1, maxY - minY);
+    const scale = Math.min(1.08, Math.max(0.38, Math.min((cw - pad * 2) / bw, (ch - pad * 2) / bh)));
+
+    graphState.scale = scale;
+    graphState.panX = (cw - bw * scale) / 2 - minX * scale;
+    graphState.panY = (ch - bh * scale) / 2 - minY * scale;
+    _applyWorldTransform(animate);
+}
+
+function setGraphFullscreen(enabled) {
+    const graphView = document.getElementById("assessmentGraphView");
+    const btn = document.getElementById("graphFullscreenBtn");
+    graphState.fullscreen = Boolean(enabled);
+    if (graphView) graphView.classList.toggle("graph-is-fullscreen", graphState.fullscreen);
+    if (btn) {
+        btn.setAttribute("aria-pressed", String(graphState.fullscreen));
+        btn.innerHTML = graphState.fullscreen
+            ? '<i class="bi bi-fullscreen-exit"></i> Exit Fullscreen'
+            : '<i class="bi bi-fullscreen"></i> Fullscreen';
+    }
+    if (graphState.activeView === "graph" && graphState.model) {
+        requestAnimationFrame(() => fitGraphToCanvas(true));
+    }
+}
+
+function switchAssessmentView(view) {
+    graphState.activeView = view === "graph" ? "graph" : "report";
+    const reportView = document.getElementById("assessmentReportView");
+    const graphView = document.getElementById("assessmentGraphView");
+    const reportBtn = document.getElementById("assessViewReportBtn");
+    const graphBtn = document.getElementById("assessViewGraphBtn");
+
+    const isGraph = graphState.activeView === "graph";
+    if (!isGraph && graphState.fullscreen) setGraphFullscreen(false);
+    if (reportView) reportView.classList.toggle("d-none", isGraph);
+    if (graphView) graphView.classList.toggle("d-none", !isGraph);
+    if (reportBtn) {
+        reportBtn.classList.toggle("active", !isGraph);
+        reportBtn.setAttribute("aria-selected", String(!isGraph));
+    }
+    if (graphBtn) {
+        graphBtn.classList.toggle("active", isGraph);
+        graphBtn.setAttribute("aria-selected", String(isGraph));
+    }
+
+    if (isGraph && graphState.model) {
+        requestAnimationFrame(() => renderRelationGraph({ autoFit: true }));
+    }
+}
+
+function resetGraphViewState() {
+    if (graphState.fullscreen) setGraphFullscreen(false);
+    graphState.expandedBranches = new Set();
+    graphState.expandedDetails = new Set();
+    graphState.hoveredNodeId = null;
+    graphState.lastEdges = [];
+    graphState.lastPositions = new Map();
+    graphState.scale = 1;
+    graphState.panX = 36;
+    graphState.panY = 36;
+    switchAssessmentView("report");
+}
+
+function setGraphAssessmentData(data, titleHint) {
+    graphState.data = data;
+    graphState.title = titleHint || "";
+    graphState.model = buildGraphModel(data, titleHint);
+    graphState.expandedBranches = new Set();
+    graphState.expandedDetails = new Set();
+    graphState.lastEdges = [];
+    graphState.lastPositions = new Map();
+    bindGraphEventsOnce();
+    if (graphState.activeView === "graph") {
+        requestAnimationFrame(() => renderRelationGraph({ autoFit: true }));
+    }
+}
+
+function bindGraphEventsOnce() {
+    if (graphState.eventsBound) return;
+    graphState.eventsBound = true;
+
+    const reportBtn = document.getElementById("assessViewReportBtn");
+    const graphBtn = document.getElementById("assessViewGraphBtn");
+    if (reportBtn) reportBtn.addEventListener("click", () => switchAssessmentView("report"));
+    if (graphBtn) graphBtn.addEventListener("click", () => switchAssessmentView("graph"));
+
+    const expandAllBtn = document.getElementById("graphExpandAllBtn");
+    const collapseAllBtn = document.getElementById("graphCollapseAllBtn");
+    const resetBtn = document.getElementById("graphResetViewBtn");
+    const zoomInBtn = document.getElementById("graphZoomInBtn");
+    const zoomOutBtn = document.getElementById("graphZoomOutBtn");
+    const fullscreenBtn = document.getElementById("graphFullscreenBtn");
+    const wrap = document.getElementById("graphCanvasWrap");
+
+    if (expandAllBtn) {
+        expandAllBtn.addEventListener("click", () => {
+            if (!graphState.model) return;
+            graphState.model.childrenById.forEach((kids, id) => {
+                if (id !== "root" && kids.length > 0) graphState.expandedBranches.add(id);
+            });
+            graphState.model.nodes.forEach((node, id) => {
+                if (node.kind === "claim" || node.kind === "evidence" || node.kind === "factor" || node.kind === "gap") {
+                    graphState.expandedDetails.add(id);
+                }
+            });
+            renderRelationGraph({ autoFit: true });
+        });
+    }
+    if (collapseAllBtn) {
+        collapseAllBtn.addEventListener("click", () => {
+            graphState.expandedBranches = new Set();
+            graphState.expandedDetails = new Set();
+            renderRelationGraph({ autoFit: true });
+        });
+    }
+    if (resetBtn) {
+        resetBtn.addEventListener("click", () => fitGraphToCanvas(true));
+    }
+    if (fullscreenBtn) {
+        fullscreenBtn.addEventListener("click", () => setGraphFullscreen(!graphState.fullscreen));
+    }
+    if (zoomInBtn) {
+        zoomInBtn.addEventListener("click", () => {
+            graphState.scale = Math.min(2.2, graphState.scale * 1.18);
+            _applyWorldTransform(true);
+        });
+    }
+    if (zoomOutBtn) {
+        zoomOutBtn.addEventListener("click", () => {
+            graphState.scale = Math.max(0.32, graphState.scale / 1.18);
+            _applyWorldTransform(true);
+        });
+    }
+
+    // Intercept Esc strictly when graph fullscreen is active so the modal stays open.
+    document.addEventListener("keydown", e => {
+        if (e.key === "Escape" && graphState.fullscreen) {
+            e.preventDefault();
+            e.stopPropagation();
+            setGraphFullscreen(false);
+        }
+    }, true);
+
+    if (wrap) {
+        wrap.addEventListener("mousedown", e => {
+            if (e.target.closest(".graph-card") || e.target.closest(".graph-hint")) return;
+            graphState.dragging = true;
+            graphState.dragStartX = e.clientX;
+            graphState.dragStartY = e.clientY;
+            graphState.origPanX = graphState.panX;
+            graphState.origPanY = graphState.panY;
+            wrap.classList.add("is-dragging");
+            _applyWorldTransform(false);
+        });
+        window.addEventListener("mousemove", e => {
+            if (!graphState.dragging) return;
+            graphState.panX = graphState.origPanX + (e.clientX - graphState.dragStartX);
+            graphState.panY = graphState.origPanY + (e.clientY - graphState.dragStartY);
+            _applyWorldTransform(false);
+        });
+        window.addEventListener("mouseup", () => {
+            if (!graphState.dragging) return;
+            graphState.dragging = false;
+            wrap.classList.remove("is-dragging");
+        });
+        wrap.addEventListener("wheel", e => {
+            if (!graphState.model) return;
+            e.preventDefault();
+            const factor = e.deltaY < 0 ? 1.1 : 0.9;
+            graphState.scale = Math.min(2.2, Math.max(0.32, graphState.scale * factor));
+            _applyWorldTransform(false);
+        }, { passive: false });
+    }
+}
+
+bindGraphEventsOnce();

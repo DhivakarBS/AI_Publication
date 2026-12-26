@@ -8,7 +8,7 @@
 
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', path='css/style.css') }}?v=20261224-evidence">
+    <link rel="stylesheet" href="{{ url_for('static', path='css/style.css') }}?v=20261226-graph-links">
 </head>
 
 <body>
@@ -574,11 +574,16 @@
                             <h2>Paper Library</h2>
                             <p>Browse, filter, and inspect papers stored in your database.</p>
                         </div>
-                        <button type="button" class="btn btn-primary btn-assess-toggle"
-                            data-bs-toggle="collapse" data-bs-target="#assessUploadPanel"
-                            aria-expanded="false" aria-controls="assessUploadPanel">
-                            <i class="bi bi-file-earmark-arrow-up"></i> Assess Your Paper
-                        </button>
+                        <div class="d-flex flex-wrap align-items-center gap-2">
+                            <button type="button" class="btn btn-outline-primary btn-history-toggle" id="openAssessmentHistoryBtn">
+                                <i class="bi bi-clock-history"></i> History
+                            </button>
+                            <button type="button" class="btn btn-primary btn-assess-toggle"
+                                data-bs-toggle="collapse" data-bs-target="#assessUploadPanel"
+                                aria-expanded="false" aria-controls="assessUploadPanel">
+                                <i class="bi bi-file-earmark-arrow-up"></i> Assess Your Paper
+                            </button>
+                        </div>
                     </div>
 
                     <div class="collapse mb-4" id="assessUploadPanel">
@@ -679,6 +684,10 @@
                         <div class="d-flex flex-wrap align-items-center gap-2">
                             <h5 class="modal-title mb-0" id="assessmentModalLabel">Paper Assessment</h5>
                             <span id="assessmentModeBadge" class="paper-badge d-none"></span>
+                            <span id="assessmentCachedBadge" class="paper-badge badge-cached d-none">Cached</span>
+                            <button type="button" id="assessmentRerunBtn" class="btn btn-sm btn-rerun-fresh d-none">
+                                <i class="bi bi-arrow-clockwise"></i> Re-run Fresh
+                            </button>
                         </div>
                         <small id="assessmentPaperTitle" class="assess-modal-subtitle"></small>
                     </div>
@@ -697,6 +706,20 @@
                     <div id="assessmentError" class="alert alert-danger d-none" role="alert"></div>
 
                     <div id="assessmentResults" class="d-none">
+                        <div class="assess-view-toolbar mb-3">
+                            <div class="assess-view-toggle" role="tablist" aria-label="Assessment view mode">
+                                <button type="button" class="assess-view-btn active" id="assessViewReportBtn"
+                                    role="tab" aria-selected="true" aria-controls="assessmentReportView">
+                                    <i class="bi bi-card-text"></i> Report View
+                                </button>
+                                <button type="button" class="assess-view-btn" id="assessViewGraphBtn"
+                                    role="tab" aria-selected="false" aria-controls="assessmentGraphView">
+                                    <i class="bi bi-diagram-3"></i> Relation Graph
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="assessmentReportView">
                         <div class="row g-3 mb-4">
                             <div class="col-md-6">
                                 <div class="assess-score-card h-100">
@@ -728,6 +751,18 @@
                             </div>
                         </div>
 
+                        <div class="assess-section mb-4 d-none" id="assessmentFactorsSection">
+                            <button class="btn btn-sm btn-outline-primary assess-collapse-btn w-100 text-start d-flex align-items-center justify-content-between"
+                                type="button" data-bs-toggle="collapse" data-bs-target="#assessmentFactorsCollapse"
+                                aria-expanded="false" aria-controls="assessmentFactorsCollapse">
+                                <span><i class="bi bi-sliders"></i> Feasibility Factor Breakdown</span>
+                                <i class="bi bi-chevron-down"></i>
+                            </button>
+                            <div class="collapse mt-2" id="assessmentFactorsCollapse">
+                                <div id="assessmentFactorsList" class="assess-factor-list"></div>
+                            </div>
+                        </div>
+
                         <div class="assess-section mb-4">
                             <div class="d-flex align-items-center justify-content-between mb-2">
                                 <h6 class="assess-section-title mb-0"><i class="bi bi-diagram-3"></i> Research Gaps</h6>
@@ -735,6 +770,40 @@
                             </div>
                             <p id="assessGapSummary" class="small text-muted mb-2 d-none"></p>
                             <div id="assessmentGapsList" class="assess-gaps-list"></div>
+                        </div>
+
+                        <div class="assess-section mb-4" id="assessmentTraceabilitySection">
+                            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+                                <h6 class="assess-section-title mb-0">
+                                    <i class="bi bi-link-45deg"></i> Claim-to-Evidence Traceability
+                                    <span class="assess-trace-subtag">U# ↔ P#</span>
+                                </h6>
+                                <span id="assessmentTraceabilityBadge" class="paper-badge badge-open-access d-none"></span>
+                            </div>
+                            <p id="assessmentTraceabilitySummary" class="small text-muted mb-2 d-none"></p>
+                            <p id="assessmentTraceabilityUnavailable" class="small text-muted mb-0 d-none">
+                                Traceability audit unavailable for this run.
+                            </p>
+
+                            <div id="assessmentTraceabilityContent" class="d-none">
+                                <div class="assess-trace-filters mb-3" id="assessmentTraceFilters" role="group" aria-label="Filter claim traceability by relation"></div>
+                                <div class="table-responsive assess-trace-wrap">
+                                    <table class="table table-sm assess-trace-table mb-0">
+                                        <thead>
+                                            <tr>
+                                                <th style="width: 24%;">Input Claim (U#)</th>
+                                                <th style="width: 30%;">Linked Evidence (P#)</th>
+                                                <th style="width: 16%;">Relation &amp; Impact</th>
+                                                <th style="width: 30%;">Audit Rationale</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="assessmentTraceTableBody"></tbody>
+                                    </table>
+                                </div>
+                                <div id="assessmentTraceEmptyFilter" class="empty-state-sm mt-2 d-none">
+                                    No claims match this filter.
+                                </div>
+                            </div>
                         </div>
 
                         <div class="assess-section mb-3" id="assessmentEvidenceSection">
@@ -775,6 +844,47 @@
                                 <pre id="assessmentMarkdownBody" class="assess-markdown"></pre>
                             </div>
                         </div>
+                        </div>
+
+                        <div id="assessmentGraphView" class="d-none">
+                            <div class="graph-control-bar">
+                                <div class="graph-legend" aria-label="Relation color legend">
+                                    <span class="graph-legend-item"><span class="graph-dot dot-green"></span>Novel / Favorable</span>
+                                    <span class="graph-legend-item"><span class="graph-dot dot-blue"></span>Supported</span>
+                                    <span class="graph-legend-item"><span class="graph-dot dot-amber"></span>Incremental / Unverified / Medium</span>
+                                    <span class="graph-legend-item"><span class="graph-dot dot-red"></span>Overlaps / Contradicts / Risk</span>
+                                </div>
+                                <div class="graph-actions">
+                                    <button type="button" class="btn btn-sm graph-ctrl-btn" id="graphExpandAllBtn">
+                                        <i class="bi bi-arrows-angle-expand"></i> Expand All
+                                    </button>
+                                    <button type="button" class="btn btn-sm graph-ctrl-btn" id="graphCollapseAllBtn">
+                                        <i class="bi bi-arrows-angle-contract"></i> Collapse All
+                                    </button>
+                                    <button type="button" class="btn btn-sm graph-ctrl-btn" id="graphZoomOutBtn" title="Zoom out" aria-label="Zoom out">
+                                        <i class="bi bi-zoom-out"></i>
+                                    </button>
+                                    <button type="button" class="btn btn-sm graph-ctrl-btn" id="graphZoomInBtn" title="Zoom in" aria-label="Zoom in">
+                                        <i class="bi bi-zoom-in"></i>
+                                    </button>
+                                    <button type="button" class="btn btn-sm graph-ctrl-btn" id="graphResetViewBtn">
+                                        <i class="bi bi-crosshair"></i> Reset View
+                                    </button>
+                                    <button type="button" class="btn btn-sm graph-ctrl-btn graph-ctrl-fullscreen" id="graphFullscreenBtn" aria-pressed="false">
+                                        <i class="bi bi-fullscreen"></i> Fullscreen
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div class="graph-canvas-wrap" id="graphCanvasWrap">
+                                <div class="graph-world" id="graphWorld">
+                                    <svg id="assessmentRelationSvg" class="graph-edges-svg" aria-hidden="true"></svg>
+                                    <div id="graphNodesLayer" class="graph-nodes-layer" role="region"
+                                        aria-label="Interactive claim, feasibility, and research gap relation graph"></div>
+                                </div>
+                                <div class="graph-hint">Click nodes to expand/collapse &amp; reveal verified quotes · Drag to pan · Scroll to zoom · Esc exits fullscreen</div>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -786,8 +896,47 @@
         </div>
     </div>
 
+    <!-- ASSESSMENT HISTORY MODAL -->
+    <div class="modal fade" id="assessmentHistoryModal" tabindex="-1" aria-labelledby="assessmentHistoryModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable modal-dialog-centered">
+            <div class="modal-content assess-modal-content">
+                <div class="modal-header assess-modal-header">
+                    <div class="d-flex align-items-center gap-2">
+                        <i class="bi bi-clock-history fs-5"></i>
+                        <h5 class="modal-title mb-0" id="assessmentHistoryModalLabel">Assessment History</h5>
+                        <span id="assessmentHistoryCount" class="paper-badge badge-cached d-none">0</span>
+                    </div>
+                    <div class="d-flex align-items-center gap-2">
+                        <button type="button" class="btn btn-sm btn-rerun-fresh" id="refreshAssessmentHistoryBtn" title="Refresh history">
+                            <i class="bi bi-arrow-clockwise"></i> Refresh
+                        </button>
+                        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                </div>
+
+                <div class="modal-body assess-modal-body">
+                    <div id="assessmentHistoryLoading" class="assess-loading d-none" role="status">
+                        <div class="spinner-border text-primary" aria-hidden="true"></div>
+                        <p class="text-muted mb-0 mt-2 small">Loading saved assessments…</p>
+                    </div>
+                    <div id="assessmentHistoryError" class="alert alert-danger d-none" role="alert"></div>
+                    <div id="assessmentHistoryEmpty" class="empty-state d-none">
+                        <i class="bi bi-inbox"></i>
+                        <p class="mb-0">No saved assessments yet.</p>
+                    </div>
+                    <div id="assessmentHistoryList" class="history-list"></div>
+                </div>
+
+                <div class="modal-footer assess-modal-footer">
+                    <span class="small text-muted me-auto">Saved assessments reopen instantly without calling the LLM.</span>
+                    <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Close</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="{{ url_for('static', path='js/app.js') }}?v=20261224-evidence"></script>
+    <script src="{{ url_for('static', path='js/app.js') }}?v=20261226-graph-links"></script>
 </body>
 
 </html>

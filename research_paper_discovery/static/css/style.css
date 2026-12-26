@@ -2626,3 +2626,818 @@ body {
     color: #49318F;
     border: 1px solid rgba(73, 49, 143, 0.24);
 }
+
+/* =========================================================
+   CLAIM-TO-EVIDENCE TRACEABILITY TABLE (U# <-> P#)
+   ========================================================= */
+
+.assess-trace-subtag {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #49318F;
+    background: #E9E7FF;
+    border: 1px solid rgba(73, 49, 143, 0.2);
+    border-radius: 6px;
+    padding: 1px 6px;
+    margin-left: 4px;
+    vertical-align: middle;
+}
+
+.assess-trace-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.assess-trace-filter {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #49318F;
+    background: #F4F3FF;
+    border: 1px solid rgba(73, 49, 143, 0.18);
+    border-radius: 999px;
+    padding: 4px 11px;
+    transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.assess-trace-filter:hover {
+    background: #E9E7FF;
+    border-color: rgba(69, 105, 245, 0.35);
+}
+
+.assess-trace-filter.active {
+    background: linear-gradient(135deg, #49318F 0%, #4569F5 100%);
+    color: #FFFFFF;
+    border-color: transparent;
+    box-shadow: 0 4px 10px rgba(73, 49, 143, 0.22);
+}
+
+.assess-trace-wrap {
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    border-radius: 12px;
+    max-height: 440px;
+    overflow: auto;
+}
+
+.assess-trace-table {
+    font-size: 12.5px;
+    color: #242044;
+    vertical-align: top;
+}
+
+.assess-trace-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: #F2F2FC;
+    color: #35216F;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    border-bottom: 1px solid rgba(73, 49, 143, 0.16);
+    padding: 9px 10px;
+    white-space: nowrap;
+}
+
+.assess-trace-table tbody td {
+    padding: 10px;
+    border-bottom: 1px solid rgba(73, 49, 143, 0.08);
+    background: #FFFFFF;
+}
+
+.assess-trace-table tbody tr:last-child td {
+    border-bottom: none;
+}
+
+.assess-trace-table tbody tr:hover td {
+    background: #FAF9FF;
+}
+
+.assess-u-pill {
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 800;
+    color: #FFFFFF;
+    background: #49318F;
+    border-radius: 6px;
+    padding: 1px 7px;
+}
+
+.assess-claim-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #5C587A;
+    background: #F2F2FC;
+    border-radius: 6px;
+    padding: 1px 6px;
+}
+
+.assess-trace-text {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: #242044;
+}
+
+.assess-trace-none {
+    font-size: 12px;
+    font-style: italic;
+    color: #8581A5;
+}
+
+.assess-p-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.assess-p-chip {
+    background: #F7F6FF;
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    border-left: 3px solid #4569F5;
+    border-radius: 8px;
+    padding: 6px 8px;
+}
+
+.assess-p-pill {
+    display: inline-block;
+    font-size: 10px;
+    font-weight: 800;
+    color: #1D4ED8;
+    background: rgba(69, 105, 245, 0.14);
+    border-radius: 5px;
+    padding: 1px 6px;
+}
+
+.assess-p-title {
+    font-size: 11.5px;
+    color: #242044;
+    line-height: 1.25;
+}
+
+.assess-p-meta {
+    font-size: 10.5px;
+    color: #8581A5;
+    margin-bottom: 2px;
+}
+
+.assess-p-fact {
+    font-size: 11.5px;
+    color: #4B466A;
+    line-height: 1.38;
+}
+
+.badge-rel-novel {
+    background: rgba(25, 135, 84, 0.14);
+    color: #146C43;
+    border: 1px solid rgba(25, 135, 84, 0.28);
+}
+
+.badge-rel-supported {
+    background: rgba(69, 105, 245, 0.14);
+    color: #1D4ED8;
+    border: 1px solid rgba(69, 105, 245, 0.28);
+}
+
+.badge-rel-amber {
+    background: rgba(245, 158, 11, 0.16);
+    color: #9A5B00;
+    border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+.badge-rel-danger {
+    background: rgba(220, 53, 69, 0.14);
+    color: #B02A37;
+    border: 1px solid rgba(220, 53, 69, 0.28);
+}
+
+.assess-impact-pill {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1;
+}
+
+.impact-pos {
+    background: rgba(25, 135, 84, 0.15);
+    color: #146C43;
+}
+
+.impact-neu {
+    background: rgba(133, 129, 165, 0.18);
+    color: #5C587A;
+}
+
+.impact-neg {
+    background: rgba(220, 53, 69, 0.15);
+    color: #B02A37;
+}
+
+/* =========================================================
+   VERBATIM SUPPORTING SPANS & FEASIBILITY FACTOR BREAKDOWN
+   ========================================================= */
+
+.assess-span-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 6px;
+}
+
+.assess-span-chip {
+    background: #F4F3FF;
+    border: 1px solid rgba(73, 49, 143, 0.14);
+    border-left: 2.5px solid #198754;
+    border-radius: 7px;
+    padding: 5px 8px;
+}
+
+.assess-span-quote {
+    font-size: 11.5px;
+    font-style: italic;
+    color: #2E294E;
+    line-height: 1.38;
+}
+
+.assess-span-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 3px;
+    font-size: 10.5px;
+    color: #6B6688;
+}
+
+.badge-span-verified {
+    display: inline-block;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #146C43;
+    background: rgba(25, 135, 84, 0.14);
+    border: 1px solid rgba(25, 135, 84, 0.28);
+    border-radius: 999px;
+    padding: 0 6px;
+    line-height: 1.5;
+}
+
+.assess-factor-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 4px;
+}
+
+.assess-factor-item {
+    background: #F7F6FF;
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    border-left: 3px solid #49318F;
+    border-radius: 10px;
+    padding: 10px 12px;
+}
+
+.assess-span-list-inline {
+    margin-top: 5px;
+    gap: 4px;
+}
+
+.assess-span-chip-inline {
+    background: rgba(25, 135, 84, 0.06);
+    border: 1px solid rgba(25, 135, 84, 0.2);
+    border-left: 2.5px solid #198754;
+    padding: 4px 7px;
+}
+
+.assess-span-chip-inline .assess-span-quote {
+    font-size: 11px;
+    color: #214E3A;
+}
+
+.badge-cached {
+    background: rgba(117, 189, 247, 0.24);
+    color: #E0F2FE;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.btn-rerun-fresh {
+    font-size: 11px;
+    font-weight: 600;
+    color: #FFFFFF;
+    background: rgba(255, 255, 255, 0.14);
+    border: 1px solid rgba(255, 255, 255, 0.32);
+    border-radius: 999px;
+    padding: 2px 10px;
+}
+
+.btn-rerun-fresh:hover,
+.btn-rerun-fresh:focus {
+    color: #FFFFFF;
+    background: rgba(255, 255, 255, 0.26);
+    border-color: rgba(255, 255, 255, 0.5);
+}
+
+/* =========================================================
+   ASSESSMENT HISTORY BUTTON & MODAL
+   ========================================================= */
+
+.btn-history-toggle {
+    font-weight: 600;
+    border-radius: 12px;
+    padding: 9px 15px;
+    border-color: rgba(73, 49, 143, 0.28);
+    color: #49318F;
+    background: #FFFFFF;
+}
+
+.btn-history-toggle:hover,
+.btn-history-toggle:focus {
+    color: #FFFFFF;
+    background: linear-gradient(135deg, #49318F 0%, #4569F5 100%);
+    border-color: transparent;
+}
+
+.history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: 460px;
+    overflow-y: auto;
+}
+
+.history-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    background: #FFFFFF;
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    border-left: 3px solid #49318F;
+    border-radius: 12px;
+    padding: 12px 14px;
+    cursor: pointer;
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.history-item:hover,
+.history-item:focus-visible {
+    border-color: rgba(69, 105, 245, 0.35);
+    box-shadow: 0 8px 18px rgba(36, 32, 68, 0.08);
+    transform: translateY(-1px);
+    outline: none;
+}
+
+.history-main {
+    min-width: 0;
+    flex: 1;
+}
+
+.history-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #242044;
+    line-height: 1.35;
+    margin-bottom: 6px;
+}
+
+.history-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.history-score-pill {
+    font-size: 11px;
+    font-weight: 700;
+    color: #35216F;
+    background: #E9E7FF;
+    border-radius: 999px;
+    padding: 2px 9px;
+}
+
+.history-provider-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #5C587A;
+    background: #F2F2FC;
+    border-radius: 6px;
+    padding: 1px 7px;
+    text-transform: lowercase;
+}
+
+.history-time {
+    font-size: 11.5px;
+    color: #8581A5;
+}
+
+.history-open-btn {
+    flex-shrink: 0;
+    font-weight: 600;
+    border-radius: 8px;
+    padding: 4px 12px;
+}
+
+/* =========================================================
+   INTERACTIVE RELATION GRAPH VIEW — FULL CANVAS + ANIMATIONS
+   ========================================================= */
+
+.assess-view-toolbar {
+    display: flex;
+    justify-content: flex-start;
+}
+
+.assess-view-toggle {
+    display: inline-flex;
+    background: #FFFFFF;
+    border: 1px solid rgba(73, 49, 143, 0.16);
+    border-radius: 999px;
+    padding: 3px;
+    gap: 3px;
+    box-shadow: 0 4px 12px rgba(36, 32, 68, 0.06);
+}
+
+.assess-view-btn {
+    border: none;
+    background: transparent;
+    color: #5C587A;
+    font-size: 12.5px;
+    font-weight: 700;
+    padding: 6px 14px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.16s ease, color 0.16s ease;
+}
+
+.assess-view-btn:hover {
+    color: #35216F;
+    background: #F4F3FF;
+}
+
+.assess-view-btn.active {
+    background: linear-gradient(135deg, #49318F 0%, #4569F5 100%);
+    color: #FFFFFF;
+    box-shadow: 0 4px 10px rgba(73, 49, 143, 0.24);
+}
+
+#assessmentGraphView.graph-is-fullscreen {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 2050;
+    background: #F2F2FC;
+    padding: 14px;
+    display: flex !important;
+    flex-direction: column;
+}
+
+#assessmentGraphView.graph-is-fullscreen .graph-canvas-wrap {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+}
+
+.graph-control-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: #FFFFFF;
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    border-radius: 12px;
+    padding: 9px 14px;
+    margin-bottom: 10px;
+    flex-shrink: 0;
+}
+
+.graph-legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #4B466A;
+}
+
+.graph-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.graph-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    display: inline-block;
+}
+
+.dot-green { background: #198754; }
+.dot-blue { background: #4569F5; }
+.dot-amber { background: #D97706; }
+.dot-red { background: #DC3545; }
+
+.graph-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.graph-ctrl-btn {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #35216F;
+    background: #F4F3FF;
+    border: 1px solid rgba(73, 49, 143, 0.18);
+    border-radius: 8px;
+    padding: 4px 10px;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.graph-ctrl-btn:hover {
+    background: #E9E7FF;
+    color: #241B45;
+}
+
+.graph-ctrl-fullscreen[aria-pressed="true"] {
+    background: linear-gradient(135deg, #49318F 0%, #4569F5 100%);
+    color: #FFFFFF;
+    border-color: transparent;
+}
+
+.graph-canvas-wrap {
+    position: relative;
+    width: 100%;
+    height: calc(100vh - 210px);
+    min-height: 620px;
+    background:
+        radial-gradient(rgba(73, 49, 143, 0.085) 1px, transparent 1px),
+        #FFFFFF;
+    background-size: 22px 22px;
+    border: 1px solid rgba(73, 49, 143, 0.14);
+    border-radius: 14px;
+    overflow: hidden;
+    cursor: grab;
+    user-select: none;
+}
+
+.graph-canvas-wrap.is-dragging {
+    cursor: grabbing;
+}
+
+.graph-world {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+}
+
+.graph-world.is-animating {
+    transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.graph-edges-svg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    overflow: visible;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.graph-edge-path {
+    fill: none;
+    stroke-width: 2.2;
+    stroke-opacity: 0.72;
+    transition: stroke-dashoffset 320ms cubic-bezier(0.22, 1, 0.36, 1), stroke-opacity 200ms ease, stroke-width 200ms ease;
+}
+
+.graph-edge-path.is-highlighted {
+    stroke-opacity: 1;
+    stroke-width: 3.2;
+}
+
+.graph-edge-path.is-dimmed {
+    stroke-opacity: 0.16;
+}
+
+.graph-edge-pill-group {
+    transition: opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.graph-edge-pill-group.is-fading-in {
+    animation: graphFadeIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.graph-edge-pill-group.is-dimmed {
+    opacity: 0.18;
+}
+
+.graph-nodes-layer {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 2;
+}
+
+.graph-card {
+    position: absolute;
+    top: 0;
+    left: 0;
+    border: 1.7px solid #49318F;
+    border-radius: 13px;
+    padding: 10px 12px;
+    background: #FFFFFF;
+    box-shadow: 0 6px 18px rgba(36, 32, 68, 0.08);
+    cursor: pointer;
+    transform-origin: center center;
+    will-change: transform, opacity;
+    transition:
+        transform 290ms cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms ease,
+        border-color 180ms ease;
+}
+
+.graph-card:hover {
+    box-shadow: 0 12px 26px rgba(69, 105, 245, 0.22);
+    z-index: 5;
+}
+
+.graph-card.is-entering {
+    opacity: 0;
+}
+
+.graph-card.is-branch-dim {
+    opacity: 0.38;
+}
+
+.graph-card.is-root {
+    border-width: 2.2px;
+    box-shadow: 0 12px 28px rgba(36, 27, 69, 0.28);
+}
+
+.graph-card.is-expanded {
+    box-shadow: 0 12px 28px rgba(73, 49, 143, 0.16);
+}
+
+.graph-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 5px;
+}
+
+.graph-card-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.graph-pill {
+    font-size: 9.5px;
+    font-weight: 800;
+    border-radius: 6px;
+    padding: 1px 6px;
+    line-height: 1.5;
+    letter-spacing: 0.2px;
+}
+
+.graph-pill-root {
+    background: rgba(117, 189, 247, 0.26);
+    color: #E0F2FE;
+    border: 1px solid rgba(117, 189, 247, 0.42);
+}
+
+.graph-sub-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #4B466A;
+    background: rgba(255, 255, 255, 0.85);
+    border: 1px solid rgba(73, 49, 143, 0.18);
+    border-radius: 999px;
+    padding: 0 6px;
+    line-height: 1.55;
+}
+
+.graph-toggle-chip {
+    flex-shrink: 0;
+    min-width: 22px;
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1.4px solid #49318F;
+    font-size: 10.5px;
+    font-weight: 800;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    transition: background 0.16s ease, color 0.16s ease;
+}
+
+.graph-card-title {
+    font-size: 12.2px;
+    font-weight: 700;
+    line-height: 1.35;
+    word-break: break-word;
+}
+
+.graph-card-sub {
+    font-size: 10.5px;
+    font-weight: 600;
+    margin-top: 3px;
+    line-height: 1.3;
+}
+
+.graph-card-body {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px dashed rgba(73, 49, 143, 0.18);
+    font-size: 11px;
+    line-height: 1.4;
+    color: #363058;
+    word-break: break-word;
+}
+
+.graph-card-muted {
+    color: #6B6688;
+}
+
+.graph-card-root-body {
+    color: #D8D4F5;
+    border-top-color: rgba(255, 255, 255, 0.18);
+}
+
+.graph-card .assess-span-list {
+    margin-top: 6px;
+}
+
+.graph-card .assess-span-quote {
+    font-size: 10.6px;
+}
+
+.assess-doi-inline,
+.graph-doi-link {
+    display: inline-block;
+    margin-top: 3px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #1D4ED8;
+    background: rgba(69, 105, 245, 0.1);
+    border: 1px solid rgba(69, 105, 245, 0.24);
+    border-radius: 6px;
+    padding: 1px 6px;
+    text-decoration: none;
+    word-break: break-all;
+    max-width: 100%;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+
+.assess-doi-inline:hover,
+.graph-doi-link:hover {
+    color: #FFFFFF;
+    background: #4569F5;
+    border-color: #4569F5;
+}
+
+.graph-hint {
+    position: absolute;
+    left: 12px;
+    bottom: 10px;
+    z-index: 6;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: #6B6688;
+    background: rgba(255, 255, 255, 0.92);
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    border-radius: 999px;
+    padding: 3px 10px;
+    pointer-events: none;
+}
+
+@keyframes graphFadeIn {
+    from { opacity: 0; }
+    to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .graph-world.is-animating,
+    .graph-card,
+    .graph-edge-path,
+    .graph-edge-pill-group {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+    }
+}

@@ -115,7 +115,7 @@ def collect_novelty_signals(facts: dict[str, Any]) -> dict[str, list[dict[str, A
     }
 
 
-def _fmt_fact_bullet(item: dict[str, Any], include_loc: bool = True) -> str:
+def _fmt_fact_bullet(item: dict[str, Any], include_loc: bool = True, max_quote_chars: int = 320) -> str:
     value = str(item.get("value") or "").strip()
     if not value:
         return ""
@@ -124,6 +124,11 @@ def _fmt_fact_bullet(item: dict[str, Any], include_loc: bool = True) -> str:
     section = str(item.get("section") or "unknown").strip()
     page = item.get("page_number")
     loc = f"{section}, p.{page}" if page is not None else section
+    raw_quote = " ".join(str(item.get("evidence_quote") or "").split()).strip()
+    if raw_quote:
+        if max_quote_chars > 0 and len(raw_quote) > max_quote_chars:
+            raw_quote = raw_quote[:max_quote_chars].rstrip()
+        return f'- {value} ({loc}) | quote: "{raw_quote}"'
     return f"- {value} ({loc})"
 
 

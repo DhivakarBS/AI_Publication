@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +16,13 @@ from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 import pymupdf as fitz
 
-from .live_runner import BASE_DIR, REPORTS_DIR, resolve_collection_name, run_assessment
+from .live_runner import (
+    BASE_DIR,
+    REPORTS_DIR,
+    build_assessment_cache_key,
+    resolve_collection_name,
+    run_assessment,
+)
 from .pdf_highlighter import extract_highlights_from_assessment, highlight_pdf_evidence
 
 DATA_DIR = BASE_DIR / "data"
@@ -41,6 +48,67 @@ class AssessRequest(BaseModel):
         default=True,
         description="Whether to supplement ChromaDB chunks with recent OpenAlex papers.",
     )
+    paper_id: str | None = Field(
+        default=None,
+        description="Optional discovered paper identifier for deterministic cache keying.",
+    )
+    force_refresh: bool = Field(
+        default=False,
+        description="Bypass assessment cache and re-run the full pipeline.",
+    )
+
+
+def _get_cache_dir() -> Path:
+    return REPORTS_DIR / "cache"
+
+
+def _load_cached_assessment(cache_key: str) -> dict[str, Any] | None:
+    path = _get_cache_dir() / f"{cache_key}.json"
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _persist_assessment(result: dict[str, Any], cache_key: str) -> str | None:
+    """Save timestamped report JSON and deterministic cache entry under REPORTS_DIR."""
+    report_id: str | None = None
+    try:
+        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        report_id = f"ri_assessment_{stamp}"
+        report_path = REPORTS_DIR / f"{report_id}.json"
+        counter = 1
+        while report_path.exists():
+            report_id = f"ri_assessment_{stamp}_{counter}"
+            report_path = REPORTS_DIR / f"{report_id}.json"
+            counter += 1
+        result["report_id"] = report_id
+        report_path.write_text(
+            json.dumps(result, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        report_id = None
+
+    try:
+        cache_dir = _get_cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_payload = dict(result)
+        cache_payload.pop("cached", None)
+        (cache_dir / f"{cache_key}.json").write_text(
+            json.dumps(cache_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+    return report_id
 
 
 def _sanitize_identifier(value: str) -> str:
@@ -129,13 +197,28 @@ def health() -> dict[str, str]:
 
 @app.post("/assess")
 def assess(request: AssessRequest) -> dict[str, Any]:
-    """Run hybrid retrieval + single-call novelty, feasibility, and gap assessment."""
+    """Run hybrid retrieval + LLM assessment with deterministic file-based caching."""
     idea = request.idea.strip()
     if not idea:
         raise HTTPException(
             status_code=400,
             detail="Field 'idea' must be a non-empty string.",
         )
+
+    active_collection = resolve_collection_name()
+    cache_key = build_assessment_cache_key(
+        mode="abstract_only",
+        idea=idea,
+        provider=request.provider,
+        collection=active_collection,
+        use_openalex=request.use_openalex,
+        paper_id=request.paper_id,
+    )
+    if not request.force_refresh:
+        cached = _load_cached_assessment(cache_key)
+        if cached is not None:
+            cached["cached"] = True
+            return cached
 
     try:
         result = run_assessment(
@@ -144,6 +227,7 @@ def assess(request: AssessRequest) -> dict[str, Any]:
             provider=request.provider,
             use_openalex=request.use_openalex,
             max_per_paper=request.max_per_paper,
+            paper_id=request.paper_id,
         )
     except Exception as exc:
         raise HTTPException(
@@ -151,19 +235,8 @@ def assess(request: AssessRequest) -> dict[str, Any]:
             detail=f"Assessment provider error: {exc}",
         ) from exc
 
-    # Persist assessment report so subsequent GET /papers/{paper_id}/highlighted calls find it immediately.
-    try:
-        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        report_id = f"ri_assessment_{stamp}"
-        (REPORTS_DIR / f"{report_id}.json").write_text(
-            json.dumps(result, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        result["report_id"] = report_id
-    except Exception:
-        pass
-
+    _persist_assessment(result, cache_key)
+    result["cached"] = False
     return result
 
 
@@ -175,8 +248,10 @@ async def assess_pdf(
     max_per_paper: int = Form(2, ge=1, le=10, description="Maximum evidence chunks retained per paper."),
     provider: str | None = Form(None, description="Optional LLM provider override ('gemini', 'groq', or 'ollama')."),
     use_openalex: bool = Form(True, description="Whether to supplement ChromaDB chunks with recent OpenAlex papers."),
+    paper_id: str | None = Form(None, description="Optional discovered paper identifier."),
+    force_refresh: bool = Form(False, description="Bypass assessment cache and re-run the full pipeline."),
 ) -> dict[str, Any]:
-    """Run assessment using an uploaded PDF's cached structured facts alongside hybrid retrieval."""
+    """Run assessment using an uploaded PDF's cached facts with SHA-256 assessment caching."""
     cleaned_idea = (idea or "").strip()
     if not cleaned_idea:
         raise HTTPException(
@@ -191,9 +266,26 @@ async def assess_pdf(
             detail="Uploaded file must be a PDF (.pdf).",
         )
 
+    content = await file.read()
+    pdf_sha256 = hashlib.sha256(content).hexdigest()
+    active_collection = resolve_collection_name()
+    cache_key = build_assessment_cache_key(
+        mode="full_pdf",
+        idea=cleaned_idea,
+        provider=provider,
+        collection=active_collection,
+        use_openalex=use_openalex,
+        pdf_sha256=pdf_sha256,
+        paper_id=paper_id,
+    )
+    if not force_refresh:
+        cached = _load_cached_assessment(cache_key)
+        if cached is not None:
+            cached["cached"] = True
+            return cached
+
     tmp_path: Path | None = None
     try:
-        content = await file.read()
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
             tmp_file.write(content)
             tmp_path = Path(tmp_file.name)
@@ -205,6 +297,7 @@ async def assess_pdf(
             use_openalex=use_openalex,
             max_per_paper=max_per_paper,
             pdf_path=str(tmp_path),
+            paper_id=paper_id,
         )
     except Exception as exc:
         raise HTTPException(
@@ -218,19 +311,74 @@ async def assess_pdf(
             except OSError:
                 pass
 
-    try:
-        REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        report_id = f"ri_assessment_{stamp}"
-        (REPORTS_DIR / f"{report_id}.json").write_text(
-            json.dumps(result, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        result["report_id"] = report_id
-    except Exception:
-        pass
-
+    _persist_assessment(result, cache_key)
+    result["cached"] = False
     return result
+
+
+@app.get("/assessments")
+def list_assessments() -> dict[str, Any]:
+    """List saved assessment reports sorted newest-first with lightweight metadata."""
+    if not REPORTS_DIR.is_dir():
+        return {"total": 0, "assessments": []}
+
+    items: list[dict[str, Any]] = []
+    for path in sorted(REPORTS_DIR.glob("ri_assessment_*.json"), reverse=True):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        novelty = data.get("novelty_assessment") or {}
+        feasibility = data.get("feasibility_assessment") or {}
+        created_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
+        mode = (
+            data.get("assessment_mode")
+            or ("full_pdf" if data.get("paper_facts") is not None else "abstract_only")
+        )
+        items.append(
+            {
+                "report_id": data.get("report_id") or path.stem,
+                "created_at": created_at,
+                "title_or_idea": str(data.get("idea") or "").strip(),
+                "assessment_mode": mode,
+                "novelty_score": novelty.get("novelty_score"),
+                "feasibility_score": feasibility.get("feasibility_score"),
+                "provider": data.get("provider"),
+            }
+        )
+    return {"total": len(items), "assessments": items}
+
+
+@app.get("/assessments/{report_id}")
+def get_assessment(report_id: str) -> dict[str, Any]:
+    """Return the full saved assessment JSON for ``report_id``."""
+    safe_id = _sanitize_identifier(report_id)
+    if ".." in safe_id:
+        raise HTTPException(status_code=400, detail=f"Invalid identifier: {report_id!r}")
+    if not REPORTS_DIR.is_dir():
+        raise HTTPException(status_code=404, detail=f"Report not found: {safe_id}")
+
+    candidates = [
+        REPORTS_DIR / f"{safe_id}.json",
+        REPORTS_DIR / f"ri_assessment_{safe_id}.json",
+    ]
+    for path in candidates:
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=500,
+                    detail=f"Failed to read report {safe_id}: {exc}",
+                ) from exc
+            if isinstance(data, dict):
+                data.setdefault("report_id", path.stem)
+                return data
+    raise HTTPException(status_code=404, detail=f"Report not found: {safe_id}")
 
 
 @app.get("/papers/{paper_id}/highlighted")
