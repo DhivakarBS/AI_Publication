@@ -1,0 +1,855 @@
+{
+  "seed": 42,
+  "source_input": "gpt_explore\\dataset\\metadata\\papers.csv",
+  "retraction_csv": null,
+  "counts": {
+    "total": 57,
+    "REAL": 37,
+    "FAKE": 10,
+    "MISMATCHED": 10,
+    "RETRACTED": 0
+  },
+  "slice_counts": {
+    "real_clean": 30,
+    "real_hard": 7,
+    "fake": 10,
+    "mismatched": 10,
+    "retracted": 0
+  },
+  "entries": [
+    {
+      "id": "E001",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Photonics for artificial intelligence and neuromorphic computing",
+      "authors": [
+        "Bhavin J. Shastri",
+        "Alexander N. Tait",
+        "T. Ferreira de Lima",
+        "Wolfram H. P. Pernice",
+        "Harish Bhaskaran"
+      ],
+      "year": 2021,
+      "doi": "10.1038/s41566-020-00754-y",
+      "raw_text": "Bhavin J. Shastri, Alexander N. Tait, T. Ferreira de Lima, \"Photonics for artificial intelligence and neuromorphic computing,\" 2021. doi:10.1038/s41566-020-00754-y",
+      "mutation": "none"
+    },
+    {
+      "id": "E002",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A Survey on Explainable Artificial Intelligence (XAI): Toward Medical XAI",
+      "authors": [
+        "Erico Tjoa",
+        "Cuntai Guan"
+      ],
+      "year": 2020,
+      "doi": "10.1109/tnnls.2020.3027314",
+      "raw_text": "Erico Tjoa, Cuntai Guan, \"A Survey on Explainable Artificial Intelligence (XAI): Toward Medical XAI,\" 2020. doi:10.1109/tnnls.2020.3027314",
+      "mutation": "none"
+    },
+    {
+      "id": "E003",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Generative Artificial Intelligence: Trends and Prospects",
+      "authors": [
+        "Mladjan Jovanovic",
+        "Mark A. Campbell"
+      ],
+      "year": 2022,
+      "doi": "10.1109/mc.2022.3192720",
+      "raw_text": "Mladjan Jovanovic, Mark A. Campbell, \"Generative Artificial Intelligence: Trends and Prospects,\" 2022. doi:10.1109/mc.2022.3192720",
+      "mutation": "none"
+    },
+    {
+      "id": "E004",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Quantum Machine Learning in Feature Hilbert Spaces",
+      "authors": [
+        "Maria Schuld",
+        "Nathan Killoran"
+      ],
+      "year": 2019,
+      "doi": "10.1103/physrevlett.122.040504",
+      "raw_text": "Maria Schuld, Nathan Killoran, \"Quantum Machine Learning in Feature Hilbert Spaces,\" 2019. doi:10.1103/physrevlett.122.040504",
+      "mutation": "none"
+    },
+    {
+      "id": "E005",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A bibliometric analysis of natural language processing in medical research",
+      "authors": [
+        "Xieling Chen",
+        "Haoran Xie",
+        "Fu Lee Wang",
+        "Ziqing Liu",
+        "Juan Xu"
+      ],
+      "year": 2018,
+      "doi": "10.1186/s12911-018-0594-x",
+      "raw_text": "Xieling Chen, Haoran Xie, Fu Lee Wang, \"A bibliometric analysis of natural language processing in medical research,\" 2018. doi:10.1186/s12911-018-0594-x",
+      "mutation": "none"
+    },
+    {
+      "id": "E006",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Computer Vision and Pattern Recognition 2020",
+      "authors": [
+        "Zeynep Akata",
+        "Andreas Geiger",
+        "Torsten Sattler"
+      ],
+      "year": 2021,
+      "doi": "10.1007/s11263-021-01522-3",
+      "raw_text": "Zeynep Akata, Andreas Geiger, Torsten Sattler, \"Computer Vision and Pattern Recognition 2020,\" 2021. doi:10.1007/s11263-021-01522-3",
+      "mutation": "none"
+    },
+    {
+      "id": "E007",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Optimization Methods for Large-Scale Machine Learning",
+      "authors": [
+        "Léon Bottou",
+        "Frank E. Curtis",
+        "Jorge Nocedal"
+      ],
+      "year": 2018,
+      "doi": "10.1137/16m1080173",
+      "raw_text": "Léon Bottou, Frank E. Curtis, Jorge Nocedal, \"Optimization Methods for Large-Scale Machine Learning,\" 2018. doi:10.1137/16m1080173",
+      "mutation": "none"
+    },
+    {
+      "id": "E008",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Multi-agent deep reinforcement learning: a survey",
+      "authors": [
+        "Sven Gronauer",
+        "Klaus J. Diepold"
+      ],
+      "year": 2021,
+      "doi": "10.1007/s10462-021-09996-w",
+      "raw_text": "Sven Gronauer, Klaus J. Diepold, \"Multi-agent deep reinforcement learning: a survey,\" 2021. doi:10.1007/s10462-021-09996-w",
+      "mutation": "none"
+    },
+    {
+      "id": "E009",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Graph Networks as a Universal Machine Learning Framework for Molecules and Crystals",
+      "authors": [
+        "Chi Chen",
+        "Weike Ye",
+        "Yunxing Zuo",
+        "Zheng Chen",
+        "Shyue Ping Ong"
+      ],
+      "year": 2019,
+      "doi": "10.1021/acs.chemmater.9b01294",
+      "raw_text": "Chi Chen, Weike Ye, Yunxing Zuo, \"Graph Networks as a Universal Machine Learning Framework for Molecules and Crystals,\" 2019. doi:10.1021/acs.chemmater.9b01294",
+      "mutation": "none"
+    },
+    {
+      "id": "E010",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A survey and critique of multiagent deep reinforcement learning",
+      "authors": [
+        "Pablo Hernández-Leal",
+        "Bilal Kartal",
+        "Matthew Edmund Taylor"
+      ],
+      "year": 2019,
+      "doi": "10.1007/s10458-019-09421-1",
+      "raw_text": "Pablo Hernández-Leal, Bilal Kartal, Matthew Edmund Taylor, \"A survey and critique of multiagent deep reinforcement learning,\" 2019. doi:10.1007/s10458-019-09421-1",
+      "mutation": "none"
+    },
+    {
+      "id": "E011",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Applications of Deep Learning and Reinforcement Learning to Biological Data",
+      "authors": [
+        "Mufti Mahmud",
+        "M. Shamim Kaiser",
+        "Amir Hussain",
+        "Stefano Vassanelli"
+      ],
+      "year": 2018,
+      "doi": "10.1109/tnnls.2018.2790388",
+      "raw_text": "Mufti Mahmud, M. Shamim Kaiser, Amir Hussain, \"Applications of Deep Learning and Reinforcement Learning to Biological Data,\" 2018. doi:10.1109/tnnls.2018.2790388",
+      "mutation": "none"
+    },
+    {
+      "id": "E012",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Machine learning algorithm validation with a limited sample size",
+      "authors": [
+        "Andrius Vabalas",
+        "Emma Gowen",
+        "Ellen Poliakoff",
+        "Alexander J. Casson"
+      ],
+      "year": 2019,
+      "doi": "10.1371/journal.pone.0224365",
+      "raw_text": "Andrius Vabalas, Emma Gowen, Ellen Poliakoff, \"Machine learning algorithm validation with a limited sample size,\" 2019. doi:10.1371/journal.pone.0224365",
+      "mutation": "none"
+    },
+    {
+      "id": "E013",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A Survey of the Usages of Deep Learning for Natural Language Processing",
+      "authors": [
+        "Daniel W. Otter",
+        "Julian Richard Medina",
+        "Jugal Kumar Kalita"
+      ],
+      "year": 2020,
+      "doi": "10.1109/tnnls.2020.2979670",
+      "raw_text": "Daniel W. Otter, Julian Richard Medina, Jugal Kumar Kalita, \"A Survey of the Usages of Deep Learning for Natural Language Processing,\" 2020. doi:10.1109/tnnls.2020.2979670",
+      "mutation": "none"
+    },
+    {
+      "id": "E014",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Pre-trained models for natural language processing: A survey",
+      "authors": [
+        "Xipeng Qiu",
+        "Tianxiang Sun",
+        "Yige Xu",
+        "Yunfan Shao",
+        "Ning Dai"
+      ],
+      "year": 2020,
+      "doi": "10.1007/s11431-020-1647-3",
+      "raw_text": "Xipeng Qiu, Tianxiang Sun, Yige Xu, \"Pre-trained models for natural language processing: A survey,\" 2020. doi:10.1007/s11431-020-1647-3",
+      "mutation": "none"
+    },
+    {
+      "id": "E015",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Deep Reinforcement Learning for Multiagent Systems: A Review of Challenges, Solutions, and Applications",
+      "authors": [
+        "Thanh Thi Nguyen",
+        "Ngoc Duy Nguyen",
+        "Saeid Nahavandi"
+      ],
+      "year": 2020,
+      "doi": "10.1109/tcyb.2020.2977374",
+      "raw_text": "Thanh Thi Nguyen, Ngoc Duy Nguyen, Saeid Nahavandi, \"Deep Reinforcement Learning for Multiagent Systems: A Review of Challenges, Solutions, and Applications,\" 2020. doi:10.1109/tcyb.2020.2977374",
+      "mutation": "none"
+    },
+    {
+      "id": "E016",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Interpreting Black-Box Models: A Review on Explainable Artificial Intelligence",
+      "authors": [
+        "Vikas Hassija",
+        "Vinay Chamola",
+        "Atmesh Mahapatra",
+        "Abhinandan Singal",
+        "Divyansh Goel"
+      ],
+      "year": 2023,
+      "doi": "10.1007/s12559-023-10179-8",
+      "raw_text": "Vikas Hassija, Vinay Chamola, Atmesh Mahapatra, \"Interpreting Black-Box Models: A Review on Explainable Artificial Intelligence,\" 2023. doi:10.1007/s12559-023-10179-8",
+      "mutation": "none"
+    },
+    {
+      "id": "E017",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Deep learning-enabled medical computer vision",
+      "authors": [
+        "Andre Esteva",
+        "Katherine Chou",
+        "Serena Y. Yeung",
+        "Nikhil Vijay Naik",
+        "Ali Madani"
+      ],
+      "year": 2021,
+      "doi": "10.1038/s41746-020-00376-2",
+      "raw_text": "Andre Esteva, Katherine Chou, Serena Y. Yeung, \"Deep learning-enabled medical computer vision,\" 2021. doi:10.1038/s41746-020-00376-2",
+      "mutation": "none"
+    },
+    {
+      "id": "E018",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Generative artificial intelligence in innovation management: A preview of future research developments",
+      "authors": [
+        "Marcello M. Mariani",
+        "Yogesh Kumar Dwivedi"
+      ],
+      "year": 2024,
+      "doi": "10.1016/j.jbusres.2024.114542",
+      "raw_text": "Marcello M. Mariani, Yogesh Kumar Dwivedi, \"Generative artificial intelligence in innovation management: A preview of future research developments,\" 2024. doi:10.1016/j.jbusres.2024.114542",
+      "mutation": "none"
+    },
+    {
+      "id": "E019",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Reinforcement learning for combinatorial optimization: A survey",
+      "authors": [
+        "Nina Mazyavkina",
+        "Sergey Sviridov",
+        "Sergei Ivanov",
+        "Evgeny Vladimirovich Burnaev"
+      ],
+      "year": 2021,
+      "doi": "10.1016/j.cor.2021.105400",
+      "raw_text": "Nina Mazyavkina, Sergey Sviridov, Sergei Ivanov, \"Reinforcement learning for combinatorial optimization: A survey,\" 2021. doi:10.1016/j.cor.2021.105400",
+      "mutation": "none"
+    },
+    {
+      "id": "E020",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A strategic framework for artificial intelligence in marketing",
+      "authors": [
+        "Ming‐Hui Huang",
+        "Roland T. Rust"
+      ],
+      "year": 2020,
+      "doi": "10.1007/s11747-020-00749-9",
+      "raw_text": "Ming‐Hui Huang, Roland T. Rust, \"A strategic framework for artificial intelligence in marketing,\" 2020. doi:10.1007/s11747-020-00749-9",
+      "mutation": "none"
+    },
+    {
+      "id": "E021",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Time-series forecasting with deep learning: a survey",
+      "authors": [
+        "Bryan Y. Lim",
+        "Stefan Zohren"
+      ],
+      "year": 2021,
+      "doi": "10.1098/rsta.2020.0209",
+      "raw_text": "Bryan Y. Lim, Stefan Zohren, \"Time-series forecasting with deep learning: a survey,\" 2021. doi:10.1098/rsta.2020.0209",
+      "mutation": "none"
+    },
+    {
+      "id": "E022",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Deep Learning for Anomaly Detection",
+      "authors": [
+        "Guansong Pang",
+        "Chunhua Shen",
+        "Longbing Cao",
+        "Anton Van Den Hengel"
+      ],
+      "year": 2021,
+      "doi": "10.1145/3439950",
+      "raw_text": "Guansong Pang, Chunhua Shen, Longbing Cao, \"Deep Learning for Anomaly Detection,\" 2021. doi:10.1145/3439950",
+      "mutation": "none"
+    },
+    {
+      "id": "E023",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A Deep Learning Approach to Network Intrusion Detection",
+      "authors": [
+        "Nathan Shone",
+        "Trần Nguyên Ngọc",
+        "Vu Dinh Phai",
+        "Qi Shi"
+      ],
+      "year": 2018,
+      "doi": "10.1109/tetci.2017.2772792",
+      "raw_text": "Nathan Shone, Trần Nguyên Ngọc, Vu Dinh Phai, \"A Deep Learning Approach to Network Intrusion Detection,\" 2018. doi:10.1109/tetci.2017.2772792",
+      "mutation": "none"
+    },
+    {
+      "id": "E024",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Leveraging ChatGPT and other generative artificial intelligence (AI)-based applications in the hospitality and tourism industry: practices, challenges and research agenda",
+      "authors": [
+        "Yogesh Kumar Dwivedi",
+        "Neeraj Pandey",
+        "Wendy L. Currie",
+        "Adrian Micu"
+      ],
+      "year": 2023,
+      "doi": "10.1108/ijchm-05-2023-0686",
+      "raw_text": "Yogesh Kumar Dwivedi, Neeraj Pandey, Wendy L. Currie, \"Leveraging ChatGPT and other generative artificial intelligence (AI)-based applications in the hospitality and tourism industry: practices, challenges and research agenda,\" 2023. doi:10.1108/ijchm-05-2023-0686",
+      "mutation": "none"
+    },
+    {
+      "id": "E025",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Deep Reinforcement Learning for Cyber Security",
+      "authors": [
+        "Thanh Thi Nguyen",
+        "Vijay Janapa Reddi"
+      ],
+      "year": 2021,
+      "doi": "10.1109/tnnls.2021.3121870",
+      "raw_text": "Thanh Thi Nguyen, Vijay Janapa Reddi, \"Deep Reinforcement Learning for Cyber Security,\" 2021. doi:10.1109/tnnls.2021.3121870",
+      "mutation": "none"
+    },
+    {
+      "id": "E026",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "A review of convolutional neural networks in computer vision",
+      "authors": [
+        "Xia Zhao",
+        "Limin Wang",
+        "Yufei Zhang",
+        "Xuming Han",
+        "Muhammet Deveci"
+      ],
+      "year": 2024,
+      "doi": "10.1007/s10462-024-10721-6",
+      "raw_text": "Xia Zhao, Limin Wang, Yufei Zhang, \"A review of convolutional neural networks in computer vision,\" 2024. doi:10.1007/s10462-024-10721-6",
+      "mutation": "none"
+    },
+    {
+      "id": "E027",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Exploration in deep reinforcement learning: A survey",
+      "authors": [
+        "Paweł Ładosz",
+        "Lilian Weng",
+        "Minwoo Kim",
+        "Hyondong Oh"
+      ],
+      "year": 2022,
+      "doi": "10.1016/j.inffus.2022.03.003",
+      "raw_text": "Paweł Ładosz, Lilian Weng, Minwoo Kim, \"Exploration in deep reinforcement learning: A survey,\" 2022. doi:10.1016/j.inffus.2022.03.003",
+      "mutation": "none"
+    },
+    {
+      "id": "E028",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Deep Learning for Hyperspectral Image Classification: An Overview",
+      "authors": [
+        "Shutao Li",
+        "Weiwei Song",
+        "Leyuan Fang",
+        "Yushi Chen",
+        "Pedram Ghamisi"
+      ],
+      "year": 2019,
+      "doi": "10.1109/tgrs.2019.2907932",
+      "raw_text": "Shutao Li, Weiwei Song, Leyuan Fang, \"Deep Learning for Hyperspectral Image Classification: An Overview,\" 2019. doi:10.1109/tgrs.2019.2907932",
+      "mutation": "none"
+    },
+    {
+      "id": "E029",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Variational Quantum Circuits for Deep Reinforcement Learning",
+      "authors": [
+        "Samuel Yen-Chi Chen",
+        "Chao-Han Huck Yang",
+        "Jun Qi",
+        "Pin‐Yu Chen",
+        "Xiaoli Ma"
+      ],
+      "year": 2020,
+      "doi": "10.1109/access.2020.3010470",
+      "raw_text": "Samuel Yen-Chi Chen, Chao-Han Huck Yang, Jun Qi, \"Variational Quantum Circuits for Deep Reinforcement Learning,\" 2020. doi:10.1109/access.2020.3010470",
+      "mutation": "none"
+    },
+    {
+      "id": "E030",
+      "label": "REAL",
+      "slice": "real_clean",
+      "title": "Tabular data: Deep learning is not all you need",
+      "authors": [
+        "Ravid Shwartz-Ziv",
+        "Amitai Armon"
+      ],
+      "year": 2021,
+      "doi": "10.1016/j.inffus.2021.11.011",
+      "raw_text": "Ravid Shwartz-Ziv, Amitai Armon, \"Tabular data: Deep learning is not all you need,\" 2021. doi:10.1016/j.inffus.2021.11.011",
+      "mutation": "none"
+    },
+    {
+      "id": "E031",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "Photonics for artificial intelligence and neuromorphic computing",
+      "authors": [
+        "Bhavin J. Shastri",
+        "Alexander N. Tait",
+        "T. Ferreira de Lima",
+        "Wolfram H. P. Pernice",
+        "Harish Bhaskaran"
+      ],
+      "year": 2021,
+      "doi": "",
+      "raw_text": "Bhavin J. Shastri, Alexander N. Tait, T. Ferreira de Lima, \"Photonics for artificial intelligence and neuromorphic computing,\" arXiv:2104.84341, 2021.",
+      "mutation": "doiless_arxiv_preprint"
+    },
+    {
+      "id": "E032",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "Object Store Consistency Specification",
+      "authors": [
+        "Cloud Storage Alliance"
+      ],
+      "year": 2023,
+      "doi": "",
+      "raw_text": "Cloud Storage Alliance (2023). Object Store Consistency Specification. https://example.org/specs/consistency. Last accessed 2023/11/05.",
+      "mutation": "url_only_web_doc"
+    },
+    {
+      "id": "E033",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "Gradient Descent Optimization Notes",
+      "authors": [
+        "Community Machine Learning Wiki"
+      ],
+      "year": 2024,
+      "doi": "",
+      "raw_text": "Community Machine Learning Wiki (2024). Gradient Descent Optimization Notes. https://example.org/wiki/gradient-descent",
+      "mutation": "living_encyclopedia"
+    },
+    {
+      "id": "E034",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "A survey and critique of multiagent deep reinforcement learning",
+      "authors": [
+        "A. B.",
+        "C. D."
+      ],
+      "year": 2019,
+      "doi": "",
+      "raw_text": "A. B., C. D. (2019). A survey and critique of multiagent deep reinforcement learning.",
+      "mutation": "initials_only_authors"
+    },
+    {
+      "id": "E035",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "Handbook of Applied Statistical Modeling",
+      "authors": [
+        "M. Patel"
+      ],
+      "year": 2019,
+      "doi": "",
+      "raw_text": "M. Patel, \"Handbook of Applied Statistical Modeling,\" Academic Monograph Press, 2019.",
+      "mutation": "doiless_book_or_workshop"
+    },
+    {
+      "id": "E036",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "Computer Vision and Pattern Recognition 2020",
+      "authors": [
+        "Zeynep Akata",
+        "Andreas Geiger",
+        "Torsten Sattler"
+      ],
+      "year": 2021,
+      "doi": "",
+      "raw_text": "Zeynep Akata, Andreas Geiger, Torsten Sattler, \"Computer Vision and Pattern Recognition 2020,\" arXiv:2106.37869, 2021.",
+      "mutation": "doiless_arxiv_preprint"
+    },
+    {
+      "id": "E037",
+      "label": "REAL",
+      "slice": "real_hard",
+      "title": "Distributed Systems Developer Guide",
+      "authors": [
+        "Open Documentation Consortium"
+      ],
+      "year": 2024,
+      "doi": "",
+      "raw_text": "Open Documentation Consortium (2024). Distributed Systems Developer Guide. https://example.org/docs/distributed-guide. Last accessed 2024/11/05.",
+      "mutation": "url_only_web_doc"
+    },
+    {
+      "id": "E038",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Photonic-Recursive Sparse Spectral Alignment for Sparse Spectral Alignment",
+      "authors": [
+        "Halvorsen"
+      ],
+      "year": 2024,
+      "doi": "10.9999/fake-249811",
+      "raw_text": "Halvorsen, \"Photonic-Recursive Sparse Spectral Alignment for Sparse Spectral Alignment,\" 2024. doi:10.9999/fake-249811",
+      "mutation": "invented_title_author_doi"
+    },
+    {
+      "id": "E039",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "A Survey on Explainable Artificial Intelligence (XAI): Toward Medical XAI",
+      "authors": [
+        "Erico Tjoa",
+        "Cuntai Guan"
+      ],
+      "year": 2020,
+      "doi": "10.9999/nonexistent-377746",
+      "raw_text": "Erico Tjoa, Cuntai Guan, \"A Survey on Explainable Artificial Intelligence (XAI): Toward Medical XAI,\" 2020. doi:10.9999/nonexistent-377746",
+      "mutation": "real_title_wrong_doi"
+    },
+    {
+      "id": "E040",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Quantum-Coherent Tensor Lattice Equilibrium for Adversarial Subspace Pruning",
+      "authors": [
+        "Nieminen-Cruz"
+      ],
+      "year": 2025,
+      "doi": "10.9999/fake-375504",
+      "raw_text": "Nieminen-Cruz, \"Quantum-Coherent Tensor Lattice Equilibrium for Adversarial Subspace Pruning,\" 2025. doi:10.9999/fake-375504",
+      "mutation": "invented_title_author_doi"
+    },
+    {
+      "id": "E041",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Quantum Machine Learning in Feature Hilbert Spaces",
+      "authors": [
+        "Maria Schuld",
+        "Nathan Killoran"
+      ],
+      "year": 2019,
+      "doi": "10.9999/nonexistent-883300",
+      "raw_text": "Maria Schuld, Nathan Killoran, \"Quantum Machine Learning in Feature Hilbert Spaces,\" 2019. doi:10.9999/nonexistent-883300",
+      "mutation": "real_title_wrong_doi"
+    },
+    {
+      "id": "E042",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Zero-Entropy Sparse Spectral Alignment for Causal Entropy Bounds",
+      "authors": [
+        "Okafor-Sato"
+      ],
+      "year": 2023,
+      "doi": "10.9999/fake-329974",
+      "raw_text": "Okafor-Sato, \"Zero-Entropy Sparse Spectral Alignment for Causal Entropy Bounds,\" 2023. doi:10.9999/fake-329974",
+      "mutation": "invented_title_author_doi"
+    },
+    {
+      "id": "E043",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Computer Vision and Pattern Recognition 2020",
+      "authors": [
+        "Zeynep Akata",
+        "Andreas Geiger",
+        "Torsten Sattler"
+      ],
+      "year": 2021,
+      "doi": "10.9999/nonexistent-245051",
+      "raw_text": "Zeynep Akata, Andreas Geiger, Torsten Sattler, \"Computer Vision and Pattern Recognition 2020,\" 2021. doi:10.9999/nonexistent-245051",
+      "mutation": "real_title_wrong_doi"
+    },
+    {
+      "id": "E044",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Zero-Entropy Sparse Spectral Alignment for Graph Manifold Distillation",
+      "authors": [
+        "Zimbelman"
+      ],
+      "year": 2021,
+      "doi": "10.9999/fake-260265",
+      "raw_text": "Zimbelman, \"Zero-Entropy Sparse Spectral Alignment for Graph Manifold Distillation,\" 2021. doi:10.9999/fake-260265",
+      "mutation": "invented_title_author_doi"
+    },
+    {
+      "id": "E045",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Multi-agent deep reinforcement learning: a survey",
+      "authors": [
+        "Sven Gronauer",
+        "Klaus J. Diepold"
+      ],
+      "year": 2021,
+      "doi": "10.9999/nonexistent-757924",
+      "raw_text": "Sven Gronauer, Klaus J. Diepold, \"Multi-agent deep reinforcement learning: a survey,\" 2021. doi:10.9999/nonexistent-757924",
+      "mutation": "real_title_wrong_doi"
+    },
+    {
+      "id": "E046",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "Quantum-Coherent Adversarial Subspace Pruning for Sparse Spectral Alignment",
+      "authors": [
+        "Nieminen-Cruz"
+      ],
+      "year": 2021,
+      "doi": "10.9999/fake-503457",
+      "raw_text": "Nieminen-Cruz, \"Quantum-Coherent Adversarial Subspace Pruning for Sparse Spectral Alignment,\" 2021. doi:10.9999/fake-503457",
+      "mutation": "invented_title_author_doi"
+    },
+    {
+      "id": "E047",
+      "label": "FAKE",
+      "slice": "fake",
+      "title": "A survey and critique of multiagent deep reinforcement learning",
+      "authors": [
+        "Pablo Hernández-Leal",
+        "Bilal Kartal",
+        "Matthew Edmund Taylor"
+      ],
+      "year": 2019,
+      "doi": "10.9999/nonexistent-500156",
+      "raw_text": "Pablo Hernández-Leal, Bilal Kartal, Matthew Edmund Taylor, \"A survey and critique of multiagent deep reinforcement learning,\" 2019. doi:10.9999/nonexistent-500156",
+      "mutation": "real_title_wrong_doi"
+    },
+    {
+      "id": "E048",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Zero-Entropy Sparse Spectral Alignment",
+      "authors": [
+        "Nieminen-Cruz"
+      ],
+      "year": 2026,
+      "doi": "10.1038/s41566-020-00754-y",
+      "raw_text": "Nieminen-Cruz, \"Zero-Entropy Sparse Spectral Alignment,\" 2026. doi:10.1038/s41566-020-00754-y",
+      "mutation": "real_doi_wrong_title_year"
+    },
+    {
+      "id": "E049",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "A Survey on Explainable Artificial Intelligence (XAI): Toward Medical XAI",
+      "authors": [
+        "Alvarado-Bohm",
+        "Unknown-Coauthor"
+      ],
+      "year": 2012,
+      "doi": "10.1109/tnnls.2020.3027314",
+      "raw_text": "Alvarado-Bohm, \"A Survey on Explainable Artificial Intelligence (XAI): Toward Medical XAI,\" 2012. doi:10.1109/tnnls.2020.3027314",
+      "mutation": "real_doi_wrong_year_author"
+    },
+    {
+      "id": "E050",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Unrelated Study on Graph Manifold Distillation",
+      "authors": [
+        "Nieminen-Cruz"
+      ],
+      "year": 2022,
+      "doi": "10.1109/mc.2022.3192720",
+      "raw_text": "Nieminen-Cruz, \"Unrelated Study on Graph Manifold Distillation,\" 2022. doi:10.1109/mc.2022.3192720",
+      "mutation": "real_doi_corrupted_title"
+    },
+    {
+      "id": "E051",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Photonic-Recursive Adversarial Subspace Pruning",
+      "authors": [
+        "Zimbelman"
+      ],
+      "year": 2024,
+      "doi": "10.1103/physrevlett.122.040504",
+      "raw_text": "Zimbelman, \"Photonic-Recursive Adversarial Subspace Pruning,\" 2024. doi:10.1103/physrevlett.122.040504",
+      "mutation": "real_doi_wrong_title_year"
+    },
+    {
+      "id": "E052",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "A bibliometric analysis of natural language processing in medical research",
+      "authors": [
+        "Halvorsen",
+        "Unknown-Coauthor"
+      ],
+      "year": 2010,
+      "doi": "10.1186/s12911-018-0594-x",
+      "raw_text": "Halvorsen, \"A bibliometric analysis of natural language processing in medical research,\" 2010. doi:10.1186/s12911-018-0594-x",
+      "mutation": "real_doi_wrong_year_author"
+    },
+    {
+      "id": "E053",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Unrelated Study on Gradient Holography Synthesis",
+      "authors": [
+        "Nieminen-Cruz"
+      ],
+      "year": 2021,
+      "doi": "10.1007/s11263-021-01522-3",
+      "raw_text": "Nieminen-Cruz, \"Unrelated Study on Gradient Holography Synthesis,\" 2021. doi:10.1007/s11263-021-01522-3",
+      "mutation": "real_doi_corrupted_title"
+    },
+    {
+      "id": "E054",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Photonic-Recursive Gradient Holography Synthesis",
+      "authors": [
+        "Zimbelman"
+      ],
+      "year": 2023,
+      "doi": "10.1137/16m1080173",
+      "raw_text": "Zimbelman, \"Photonic-Recursive Gradient Holography Synthesis,\" 2023. doi:10.1137/16m1080173",
+      "mutation": "real_doi_wrong_title_year"
+    },
+    {
+      "id": "E055",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Multi-agent deep reinforcement learning: a survey",
+      "authors": [
+        "Alvarado-Bohm",
+        "Unknown-Coauthor"
+      ],
+      "year": 2013,
+      "doi": "10.1007/s10462-021-09996-w",
+      "raw_text": "Alvarado-Bohm, \"Multi-agent deep reinforcement learning: a survey,\" 2013. doi:10.1007/s10462-021-09996-w",
+      "mutation": "real_doi_wrong_year_author"
+    },
+    {
+      "id": "E056",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Unrelated Study on Tensor Lattice Equilibrium",
+      "authors": [
+        "Okafor-Sato"
+      ],
+      "year": 2019,
+      "doi": "10.1021/acs.chemmater.9b01294",
+      "raw_text": "Okafor-Sato, \"Unrelated Study on Tensor Lattice Equilibrium,\" 2019. doi:10.1021/acs.chemmater.9b01294",
+      "mutation": "real_doi_corrupted_title"
+    },
+    {
+      "id": "E057",
+      "label": "MISMATCHED",
+      "slice": "mismatched",
+      "title": "Stochastic-Fractal Graph Manifold Distillation",
+      "authors": [
+        "Halvorsen"
+      ],
+      "year": 2024,
+      "doi": "10.1007/s10458-019-09421-1",
+      "raw_text": "Halvorsen, \"Stochastic-Fractal Graph Manifold Distillation,\" 2024. doi:10.1007/s10458-019-09421-1",
+      "mutation": "real_doi_wrong_title_year"
+    }
+  ]
+}

@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
 from unittest.mock import patch
 
+import research_intelligence.retrieval_engine as re_mod
 from research_intelligence.retrieval_engine import (
     RetrievalCache,
     bm25_search,
     diversify_evidence,
     reciprocal_rank_fusion,
     rerank_evidence,
+    warmup_reranker,
 )
 
 
@@ -102,6 +108,83 @@ class TestRetrievalEngine(unittest.TestCase):
             # Expired TTL returns None.
             expired_cache = RetrievalCache(cache_dir=Path(tmp), ttl_seconds=-1)
             self.assertIsNone(expired_cache.get("openalex", "qlora legal", 5))
+
+    def test_reranker_singleton_thread_safe(self) -> None:
+        init_calls = 0
+        count_lock = threading.Lock()
+        barrier = threading.Barrier(4)
+        sentinel = object()
+
+        class FakeCrossEncoder:
+            def __init__(self, _model_name: str) -> None:
+                nonlocal init_calls
+                time.sleep(0.02)
+                with count_lock:
+                    init_calls += 1
+                self.marker = sentinel
+
+        fake_st = types.ModuleType("sentence_transformers")
+        fake_st.CrossEncoder = FakeCrossEncoder  # type: ignore[attr-defined]
+
+        results: list[object] = []
+
+        def worker() -> None:
+            barrier.wait()
+            results.append(re_mod._get_reranker())
+
+        with patch.object(re_mod, "_RERANKER_MODEL", None), \
+             patch.object(re_mod, "_RERANKER_LOAD_FAILED", False), \
+             patch.dict(sys.modules, {"sentence_transformers": fake_st}):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+
+        self.assertEqual(init_calls, 1)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(r is results[0] and r is not None for r in results))
+
+    def test_warmup_reranker_respects_disable_flag(self) -> None:
+        with patch.dict(os.environ, {"RI_DISABLE_RERANK": "1"}), \
+             patch.object(re_mod, "_get_reranker") as mock_get:
+            self.assertFalse(warmup_reranker())
+            mock_get.assert_not_called()
+
+    def test_embedding_service_singleton_thread_safe(self) -> None:
+        import research_intelligence.live_runner as lr_mod
+
+        init_calls = 0
+        count_lock = threading.Lock()
+        barrier = threading.Barrier(4)
+
+        class FakeEmbeddingService:
+            def __init__(self) -> None:
+                nonlocal init_calls
+                time.sleep(0.02)
+                with count_lock:
+                    init_calls += 1
+
+        fake_emb_mod = types.ModuleType("embedding_service")
+        fake_emb_mod.EmbeddingService = FakeEmbeddingService  # type: ignore[attr-defined]
+
+        results: list[object] = []
+
+        def worker() -> None:
+            barrier.wait()
+            results.append(lr_mod._get_embedding_service())
+
+        with patch.object(lr_mod, "_EMBEDDING_SERVICE", None), \
+             patch.dict(sys.modules, {"embedding_service": fake_emb_mod}):
+            threads = [threading.Thread(target=worker) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5.0)
+
+        self.assertEqual(init_calls, 1)
+        self.assertEqual(len(results), 4)
+        self.assertTrue(all(r is results[0] and r is not None for r in results))
 
 
 if __name__ == "__main__":

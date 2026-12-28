@@ -894,9 +894,149 @@ let assessmentModalInstance = null;
 let activeAssessmentController = null;
 let activeAssessmentRequestId = 0;
 let lastAssessmentAction = null;
+let currentAssessmentData = null;
+let activeReimplController = null;
+let activeReimplRequestId = 0;
+
+const PROGRESS_STAGE_DESCRIPTIONS = {
+    extract_facts: "Reading pages, headings, methods, and key claims from your PDF.",
+    retrieval: "Finding the closest related papers and ranking the best matches.",
+    llm_assessment: "Scoring how original, practical, and complete the work is.",
+    claim_traceability: "Matching your paper's claims to exact quotes in source papers.",
+    reference_integrity: "Checking every reference against Crossref and OpenAlex.",
+    execution_plan: "Turning weak points and flagged refs into a P0/P1/P2 fix list."
+};
+
+const DEFAULT_PROGRESS_STAGES = [
+    { key: "extract_facts", label: "Extracting PDF facts & sections", desc: PROGRESS_STAGE_DESCRIPTIONS.extract_facts, status: "pending" },
+    { key: "retrieval", label: "Retrieving & reranking evidence (ChromaDB + OpenAlex)", desc: PROGRESS_STAGE_DESCRIPTIONS.retrieval, status: "pending" },
+    { key: "llm_assessment", label: "Evaluating Novelty, Feasibility & Research Gaps", desc: PROGRESS_STAGE_DESCRIPTIONS.llm_assessment, status: "pending" },
+    { key: "claim_traceability", label: "Verifying U# ↔ P# claim provenance", desc: PROGRESS_STAGE_DESCRIPTIONS.claim_traceability, status: "pending" },
+    { key: "reference_integrity", label: "Auditing Reference Integrity (0 LLM calls)", desc: PROGRESS_STAGE_DESCRIPTIONS.reference_integrity, status: "pending" },
+    { key: "execution_plan", label: "Building Execution Plan (0 LLM calls)", desc: PROGRESS_STAGE_DESCRIPTIONS.execution_plan, status: "pending" }
+];
+
+let activeProgressPollTimer = null;
+let activeProgressAbortController = null;
+
+function generateAssessmentRequestId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+    }
+    return `ri-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function stopAssessmentProgressPolling() {
+    if (activeProgressPollTimer !== null) {
+        clearInterval(activeProgressPollTimer);
+        activeProgressPollTimer = null;
+    }
+    if (activeProgressAbortController) {
+        activeProgressAbortController.abort();
+        activeProgressAbortController = null;
+    }
+}
+
+function renderAssessmentProgressStages(stages) {
+    const listEl = document.getElementById("assessProgressList");
+    if (!listEl) return;
+    listEl.replaceChildren();
+    const items = Array.isArray(stages) && stages.length ? stages : DEFAULT_PROGRESS_STAGES;
+    items.forEach(st => {
+        const status = ["pending", "running", "done", "error"].includes(st.status) ? st.status : "pending";
+        const li = document.createElement("li");
+        li.className = `assess-progress-item is-${status}`;
+
+        const icon = document.createElement("span");
+        icon.className = "assess-progress-icon";
+        icon.setAttribute("aria-hidden", "true");
+        if (status === "done") icon.textContent = "✓";
+        else if (status === "error") icon.textContent = "×";
+
+        const textWrap = document.createElement("div");
+        textWrap.className = "assess-stage-text";
+
+        const title = document.createElement("div");
+        title.className = "assess-stage-title";
+        title.textContent = String(st.label || st.key || "");
+        textWrap.appendChild(title);
+
+        const descText = String(st.desc || PROGRESS_STAGE_DESCRIPTIONS[st.key] || "").trim();
+        if (descText) {
+            const desc = document.createElement("div");
+            desc.className = "assess-stage-desc";
+            desc.textContent = descText;
+            textWrap.appendChild(desc);
+        }
+
+        li.append(icon, textWrap);
+        listEl.appendChild(li);
+    });
+}
+
+function startAssessmentProgressPolling(progressRequestId, seqId) {
+    stopAssessmentProgressPolling();
+    renderAssessmentProgressStages(DEFAULT_PROGRESS_STAGES);
+
+    const pollOnce = async () => {
+        if (seqId !== activeAssessmentRequestId) {
+            stopAssessmentProgressPolling();
+            return;
+        }
+        if (activeProgressAbortController) activeProgressAbortController.abort();
+        const pollCtrl = new AbortController();
+        activeProgressAbortController = pollCtrl;
+        try {
+            const resp = await fetch(`${API}/assess-progress/${encodeURIComponent(progressRequestId)}`, {
+                method: "GET",
+                cache: "no-store",
+                signal: pollCtrl.signal
+            });
+            if (!resp.ok || seqId !== activeAssessmentRequestId) return;
+            const payload = await resp.json();
+            if (payload && Array.isArray(payload.stages)) {
+                renderAssessmentProgressStages(payload.stages);
+            }
+        } catch {
+            // Silently ignore transient poll errors / aborts while main request is in flight.
+        }
+    };
+
+    pollOnce();
+    activeProgressPollTimer = setInterval(pollOnce, 800);
+}
+
+function cancelActiveReimplementation() {
+    activeReimplRequestId += 1;
+    if (activeReimplController) {
+        activeReimplController.abort();
+        activeReimplController = null;
+    }
+    const btn = document.getElementById("generateReimplBtn");
+    if (btn) btn.disabled = false;
+}
+
+function resetReimplementationUI() {
+    cancelActiveReimplementation();
+    const section = document.getElementById("reimplBlueprintSection");
+    const loading = document.getElementById("reimplLoading");
+    const error = document.getElementById("reimplError");
+    const results = document.getElementById("reimplResults");
+    const cachedBadge = document.getElementById("reimplCachedBadge");
+    if (section) section.classList.add("d-none");
+    if (loading) loading.classList.add("d-none");
+    if (error) {
+        error.textContent = "";
+        error.classList.add("d-none");
+    }
+    if (results) results.replaceChildren();
+    if (cachedBadge) cachedBadge.classList.add("d-none");
+}
 
 function cancelActiveAssessment() {
     activeAssessmentRequestId += 1;
+    stopAssessmentProgressPolling();
+    cancelActiveReimplementation();
     if (activeAssessmentController) {
         activeAssessmentController.abort();
         activeAssessmentController = null;
@@ -946,6 +1086,8 @@ function resetAssessmentModal(titleText, modeHint) {
     document.getElementById("assessmentError").textContent = "";
     document.getElementById("assessmentResults").classList.add("d-none");
     document.getElementById("assessmentProviderMeta").textContent = "";
+    currentAssessmentData = null;
+    resetReimplementationUI();
 
     const factorsCollapse = document.getElementById("assessmentFactorsCollapse");
     const evidenceCollapse = document.getElementById("assessmentEvidenceCollapse");
@@ -964,6 +1106,7 @@ function resetAssessmentModal(titleText, modeHint) {
 }
 
 function showAssessmentError(message) {
+    stopAssessmentProgressPolling();
     document.getElementById("assessmentLoading").classList.add("d-none");
     document.getElementById("assessmentResults").classList.add("d-none");
     const errEl = document.getElementById("assessmentError");
@@ -1917,6 +2060,580 @@ function renderAssessmentResult(data, fallbackTitle) {
     if (typeof setGraphAssessmentData === "function") {
         setGraphAssessmentData(data, fallbackTitle || data.idea || "Assessment");
     }
+
+    currentAssessmentData = data;
+    resetReimplementationUI();
+    renderJoinedReferenceIntegrity(data && data.reference_integrity ? data.reference_integrity : null);
+    renderExecutionPlan(data && data.execution_plan ? data.execution_plan : null);
+    stopAssessmentProgressPolling();
+}
+
+function _reimplMakeSectionCard(titleText, iconClass, count) {
+    const card = document.createElement("div");
+    card.className = "reimpl-card";
+
+    const header = document.createElement("div");
+    header.className = "reimpl-card-header";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "d-flex align-items-center gap-2";
+    const icon = document.createElement("i");
+    icon.className = `bi ${iconClass}`;
+    icon.setAttribute("aria-hidden", "true");
+    const heading = document.createElement("h6");
+    heading.className = "mb-0";
+    heading.textContent = titleText;
+    titleWrap.append(icon, heading);
+    header.appendChild(titleWrap);
+
+    if (typeof count === "number") {
+        const badge = document.createElement("span");
+        badge.className = "reimpl-count-badge";
+        badge.textContent = String(count);
+        header.appendChild(badge);
+    }
+
+    const body = document.createElement("div");
+    body.className = "reimpl-card-body";
+    card.append(header, body);
+    return { card, body };
+}
+
+function _reimplMakePill(text, className = "reimpl-tag") {
+    const pill = document.createElement("span");
+    pill.className = className;
+    pill.textContent = String(text || "");
+    return pill;
+}
+
+function renderReimplementationBlueprint(payload) {
+    const section = document.getElementById("reimplBlueprintSection");
+    const resultsEl = document.getElementById("reimplResults");
+    const cachedBadge = document.getElementById("reimplCachedBadge");
+    if (!section || !resultsEl) return;
+
+    const plan = payload && payload.plan && typeof payload.plan === "object" ? payload.plan : null;
+    resultsEl.replaceChildren();
+    section.classList.remove("d-none");
+
+    if (cachedBadge) {
+        cachedBadge.classList.toggle("d-none", !(payload && payload.cached === true));
+    }
+    if (!plan) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state-sm";
+        empty.textContent = "No re-implementation blueprint returned.";
+        resultsEl.appendChild(empty);
+        return;
+    }
+
+    // Executive Summary banner
+    if (plan.executive_summary) {
+        const exec = document.createElement("div");
+        exec.className = "reimpl-exec-banner";
+        const lbl = document.createElement("div");
+        lbl.className = "reimpl-exec-label";
+        lbl.textContent = "Executive Summary";
+        const txt = document.createElement("p");
+        txt.className = "mb-0 small";
+        txt.textContent = String(plan.executive_summary);
+        exec.append(lbl, txt);
+        resultsEl.appendChild(exec);
+    }
+
+    // 1. Positioning & Novelty Upgrade
+    const posItems = Array.isArray(plan.positioning_upgrade) ? plan.positioning_upgrade : [];
+    const posSec = _reimplMakeSectionCard("1. Positioning & Novelty Upgrade", "bi-compass", posItems.length);
+    if (!posItems.length) {
+        const none = document.createElement("div");
+        none.className = "small text-muted";
+        none.textContent = "No positioning changes suggested.";
+        posSec.body.appendChild(none);
+    } else {
+        posItems.forEach(item => {
+            const row = document.createElement("div");
+            row.className = "reimpl-item";
+
+            const top = document.createElement("div");
+            top.className = "d-flex flex-wrap align-items-center gap-2 mb-1";
+            top.appendChild(_reimplMakePill(item.target_claim_or_gap || "Positioning", "reimpl-target-pill"));
+            const refs = Array.isArray(item.differentiate_against_refs) ? item.differentiate_against_refs : [];
+            refs.forEach(r => top.appendChild(_reimplMakePill(`vs ${r}`, "reimpl-tag")));
+            row.appendChild(top);
+
+            const weak = document.createElement("div");
+            weak.className = "small mb-1";
+            const weakLbl = document.createElement("strong");
+            weakLbl.textContent = "Current Weakness: ";
+            weak.append(weakLbl, document.createTextNode(String(item.current_weakness || "")));
+            row.appendChild(weak);
+
+            const reframe = document.createElement("div");
+            reframe.className = "small reimpl-highlight-text";
+            const reframeLbl = document.createElement("strong");
+            reframeLbl.textContent = "Proposed Reframe: ";
+            reframe.append(reframeLbl, document.createTextNode(String(item.proposed_reframe || "")));
+            row.appendChild(reframe);
+
+            posSec.body.appendChild(row);
+        });
+    }
+    resultsEl.appendChild(posSec.card);
+
+    // 2. Revised Methodology / Architecture (Current -> Proposed)
+    const methItems = Array.isArray(plan.methodology_changes) ? plan.methodology_changes : [];
+    const methSec = _reimplMakeSectionCard("2. Revised Methodology / Architecture", "bi-diagram-3", methItems.length);
+    if (!methItems.length) {
+        const none = document.createElement("div");
+        none.className = "small text-muted";
+        none.textContent = "No architectural changes suggested.";
+        methSec.body.appendChild(none);
+    } else {
+        methItems.forEach(item => {
+            const row = document.createElement("div");
+            row.className = "reimpl-item";
+
+            const top = document.createElement("div");
+            top.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2";
+            const comp = document.createElement("strong");
+            comp.className = "small";
+            comp.textContent = String(item.component || "Component");
+            top.append(comp, _reimplMakePill(item.targets_id || "general", "reimpl-target-pill"));
+            row.appendChild(top);
+
+            const diffGrid = document.createElement("div");
+            diffGrid.className = "reimpl-diff-grid mb-2";
+
+            const curBox = document.createElement("div");
+            curBox.className = "reimpl-diff-box is-current";
+            const curLbl = document.createElement("div");
+            curLbl.className = "reimpl-diff-label";
+            curLbl.textContent = "Current";
+            const curVal = document.createElement("div");
+            curVal.className = "small";
+            curVal.textContent = String(item.current_approach || "");
+            curBox.append(curLbl, curVal);
+
+            const propBox = document.createElement("div");
+            propBox.className = "reimpl-diff-box is-proposed";
+            const propLbl = document.createElement("div");
+            propLbl.className = "reimpl-diff-label";
+            propLbl.textContent = "Proposed →";
+            const propVal = document.createElement("div");
+            propVal.className = "small";
+            propVal.textContent = String(item.proposed_reimplementation || "");
+            propBox.append(propLbl, propVal);
+
+            diffGrid.append(curBox, propBox);
+            row.appendChild(diffGrid);
+
+            const rat = document.createElement("div");
+            rat.className = "small text-muted";
+            const ratLbl = document.createElement("strong");
+            ratLbl.textContent = "Rationale: ";
+            rat.append(ratLbl, document.createTextNode(String(item.rationale || "")));
+            row.appendChild(rat);
+
+            methSec.body.appendChild(row);
+        });
+    }
+    resultsEl.appendChild(methSec.card);
+
+    // 3. Datasets, Baselines & Controls
+    const dbItems = Array.isArray(plan.datasets_and_baselines) ? plan.datasets_and_baselines : [];
+    const dbSec = _reimplMakeSectionCard("3. Datasets, Baselines & Controls", "bi-database-check", dbItems.length);
+    if (!dbItems.length) {
+        const none = document.createElement("div");
+        none.className = "small text-muted";
+        none.textContent = "No datasets, baselines, or controls specified.";
+        dbSec.body.appendChild(none);
+    } else {
+        const grid = document.createElement("div");
+        grid.className = "reimpl-two-col";
+        dbItems.forEach(item => {
+            const box = document.createElement("div");
+            box.className = "reimpl-item";
+
+            const top = document.createElement("div");
+            top.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1";
+            const typeKey = String(item.item_type || "dataset").toLowerCase();
+            top.append(
+                _reimplMakePill(typeKey.toUpperCase(), `reimpl-type-pill is-${typeKey}`),
+                _reimplMakePill(item.targets_id || "general", "reimpl-target-pill")
+            );
+            const nameEl = document.createElement("div");
+            nameEl.className = "small fw-semibold mb-1";
+            nameEl.textContent = String(item.name_or_spec || "");
+            const purpEl = document.createElement("div");
+            purpEl.className = "small text-muted";
+            purpEl.textContent = String(item.purpose || "");
+            box.append(top, nameEl, purpEl);
+            grid.appendChild(box);
+        });
+        dbSec.body.appendChild(grid);
+    }
+    resultsEl.appendChild(dbSec.card);
+
+    // 4. Ablation & Evaluation Protocol
+    const abItems = Array.isArray(plan.ablation_and_evaluation) ? plan.ablation_and_evaluation : [];
+    const abSec = _reimplMakeSectionCard("4. Ablation & Evaluation Protocol", "bi-clipboard-data", abItems.length);
+    if (!abItems.length) {
+        const none = document.createElement("div");
+        none.className = "small text-muted";
+        none.textContent = "No ablation experiments specified.";
+        abSec.body.appendChild(none);
+    } else {
+        abItems.forEach(item => {
+            const row = document.createElement("div");
+            row.className = "reimpl-item";
+
+            const top = document.createElement("div");
+            top.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1";
+            const expName = document.createElement("strong");
+            expName.className = "small";
+            expName.textContent = String(item.experiment || "Experiment");
+            top.append(expName, _reimplMakePill(item.targets_id || "general", "reimpl-target-pill"));
+            row.appendChild(top);
+
+            const metrics = Array.isArray(item.metrics) ? item.metrics : [];
+            if (metrics.length) {
+                const mWrap = document.createElement("div");
+                mWrap.className = "d-flex flex-wrap gap-1 mb-1";
+                metrics.forEach(m => mWrap.appendChild(_reimplMakePill(m, "reimpl-tag")));
+                row.appendChild(mWrap);
+            }
+
+            const crit = document.createElement("div");
+            crit.className = "small";
+            const critLbl = document.createElement("strong");
+            critLbl.textContent = "Success Criteria: ";
+            crit.append(critLbl, document.createTextNode(String(item.success_criteria || "")));
+            row.appendChild(crit);
+
+            abSec.body.appendChild(row);
+        });
+    }
+    resultsEl.appendChild(abSec.card);
+
+    // 5. Phased Implementation Roadmap
+    const phases = Array.isArray(plan.implementation_roadmap) ? plan.implementation_roadmap : [];
+    const rmSec = _reimplMakeSectionCard("5. Phased Implementation Roadmap", "bi-signpost-split", phases.length);
+    if (!phases.length) {
+        const none = document.createElement("div");
+        none.className = "small text-muted";
+        none.textContent = "No roadmap phases specified.";
+        rmSec.body.appendChild(none);
+    } else {
+        phases.forEach(item => {
+            const row = document.createElement("div");
+            row.className = "reimpl-item";
+
+            const top = document.createElement("div");
+            top.className = "d-flex flex-wrap align-items-center gap-2 mb-1";
+            top.appendChild(_reimplMakePill(item.phase || "Phase", "reimpl-phase-pill"));
+            const titleEl = document.createElement("strong");
+            titleEl.className = "small";
+            titleEl.textContent = String(item.title || "");
+            top.appendChild(titleEl);
+            row.appendChild(top);
+
+            const tasks = Array.isArray(item.tasks) ? item.tasks : [];
+            if (tasks.length) {
+                const ul = document.createElement("ul");
+                ul.className = "reimpl-task-list small mb-1";
+                tasks.forEach(t => {
+                    const li = document.createElement("li");
+                    li.textContent = String(t);
+                    ul.appendChild(li);
+                });
+                row.appendChild(ul);
+            }
+
+            if (item.deliverable) {
+                const del = document.createElement("div");
+                del.className = "small reimpl-highlight-text";
+                const delLbl = document.createElement("strong");
+                delLbl.textContent = "Deliverable: ";
+                del.append(delLbl, document.createTextNode(String(item.deliverable)));
+                row.appendChild(del);
+            }
+            rmSec.body.appendChild(row);
+        });
+    }
+    resultsEl.appendChild(rmSec.card);
+
+    // 6. Expected Impact Summary
+    const impact = plan.expected_impact && typeof plan.expected_impact === "object" ? plan.expected_impact : null;
+    const impSec = _reimplMakeSectionCard("6. Expected Impact Summary", "bi-graph-up-arrow");
+    if (impact) {
+        const grid = document.createElement("div");
+        grid.className = "reimpl-impact-grid";
+        [
+            { label: "Novelty Lift", value: impact.novelty_lift },
+            { label: "Feasibility Lift", value: impact.feasibility_lift },
+            { label: "Gap Coverage", value: impact.gap_coverage }
+        ].forEach(entry => {
+            const box = document.createElement("div");
+            box.className = "reimpl-impact-box";
+            const lbl = document.createElement("div");
+            lbl.className = "reimpl-diff-label";
+            lbl.textContent = entry.label;
+            const val = document.createElement("div");
+            val.className = "small";
+            val.textContent = String(entry.value || "—");
+            box.append(lbl, val);
+            grid.appendChild(box);
+        });
+        impSec.body.appendChild(grid);
+    } else {
+        const none = document.createElement("div");
+        none.className = "small text-muted";
+        none.textContent = "No expected impact summary returned.";
+        impSec.body.appendChild(none);
+    }
+    resultsEl.appendChild(impSec.card);
+}
+
+async function generateMethodologyReimplementation() {
+    if (!currentAssessmentData || typeof currentAssessmentData !== "object") return;
+
+    const section = document.getElementById("reimplBlueprintSection");
+    const loading = document.getElementById("reimplLoading");
+    const errorEl = document.getElementById("reimplError");
+    const resultsEl = document.getElementById("reimplResults");
+    const btn = document.getElementById("generateReimplBtn");
+
+    cancelActiveReimplementation();
+    const controller = new AbortController();
+    activeReimplController = controller;
+    const reqId = activeReimplRequestId;
+
+    if (section) section.classList.remove("d-none");
+    if (loading) loading.classList.remove("d-none");
+    if (errorEl) {
+        errorEl.textContent = "";
+        errorEl.classList.add("d-none");
+    }
+    if (resultsEl) resultsEl.replaceChildren();
+    if (btn) btn.disabled = true;
+
+    try {
+        const payload = await apiRequest(`${API}/execution-plan/reimplement`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                assessment: currentAssessmentData,
+                report_id: currentAssessmentData.report_id || null
+            }),
+            signal: controller.signal
+        });
+        if (reqId !== activeReimplRequestId) return;
+        renderReimplementationBlueprint(payload);
+    } catch (error) {
+        if (reqId !== activeReimplRequestId || error?.name === "AbortError") return;
+        if (errorEl) {
+            errorEl.textContent = error.message || "Failed to generate methodology re-implementation plan.";
+            errorEl.classList.remove("d-none");
+        }
+    } finally {
+        if (reqId !== activeReimplRequestId) return;
+        activeReimplController = null;
+        if (loading) loading.classList.add("d-none");
+        if (btn) btn.disabled = false;
+    }
+}
+
+function renderExecutionPlan(plan) {
+    const summaryEl = document.getElementById("executionPlanSummary");
+    const bodyEl = document.getElementById("executionPlanBody");
+    if (!summaryEl || !bodyEl) return;
+
+    summaryEl.replaceChildren();
+    bodyEl.replaceChildren();
+
+    const p0 = Array.isArray(plan && plan.p0_critical_integrity) ? plan.p0_critical_integrity : [];
+    const p1 = Array.isArray(plan && plan.p1_feasibility_and_evidence) ? plan.p1_feasibility_and_evidence : [];
+    const p2 = Array.isArray(plan && plan.p2_novelty_and_gaps) ? plan.p2_novelty_and_gaps : [];
+    const summary = (plan && plan.summary) || {
+        total_actions: p0.length + p1.length + p2.length,
+        p0_count: p0.length,
+        p1_count: p1.length,
+        p2_count: p2.length,
+        mode: "deterministic_zero_llm"
+    };
+
+    const summaryText = document.createElement("strong");
+    summaryText.className = "small";
+    summaryText.textContent =
+        `P0 Critical (${summary.p0_count || 0}) \u00b7 ` +
+        `P1 Feasibility (${summary.p1_count || 0}) \u00b7 ` +
+        `P2 Novelty & Gaps (${summary.p2_count || 0})`;
+
+    const modeBadge = document.createElement("span");
+    modeBadge.className = "paper-badge badge-open-access";
+    modeBadge.textContent = "0 LLM calls";
+
+    summaryEl.append(summaryText, modeBadge);
+
+    if (!plan || (p0.length === 0 && p1.length === 0 && p2.length === 0)) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state-sm";
+        empty.textContent = plan
+            ? "No action items triggered — all checks are clean."
+            : "Execution Plan unavailable for this saved report.";
+        bodyEl.appendChild(empty);
+        return;
+    }
+
+    const sections = [
+        { title: "P0 — Critical Integrity", items: p0, border: "#DC3545", bg: "#FDF0F2", fg: "#B02A37" },
+        { title: "P1 — Feasibility & Evidence", items: p1, border: "#D97706", bg: "#FFF8EB", fg: "#9A5B00" },
+        { title: "P2 — Novelty & Gaps", items: p2, border: "#4569F5", bg: "#EEF3FF", fg: "#1D4ED8" }
+    ];
+
+    sections.forEach(sec => {
+        const details = document.createElement("details");
+        details.open = sec.items.length > 0;
+        details.className = "mb-3 rounded-3";
+        details.style.border = `1px solid ${sec.border}`;
+        details.style.background = "#FFFFFF";
+        details.style.overflow = "hidden";
+
+        const head = document.createElement("summary");
+        head.className = "px-3 py-2 fw-bold small";
+        head.style.background = sec.bg;
+        head.style.color = sec.fg;
+        head.style.cursor = "pointer";
+        head.textContent = `${sec.title} (${sec.items.length})`;
+        details.appendChild(head);
+
+        const content = document.createElement("div");
+        content.className = "p-3 d-flex flex-column gap-2";
+
+        if (!sec.items.length) {
+            const none = document.createElement("div");
+            none.className = "small text-muted";
+            none.textContent = "No items in this bucket.";
+            content.appendChild(none);
+        } else {
+            sec.items.forEach(item => {
+                const card = document.createElement("div");
+                card.className = "p-2 px-3 rounded-2 border";
+
+                const topRow = document.createElement("div");
+                topRow.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mb-1";
+
+                const leftMeta = document.createElement("div");
+                leftMeta.className = "d-flex flex-wrap align-items-center gap-2";
+
+                const targetBadge = document.createElement("span");
+                targetBadge.className = "paper-badge";
+                targetBadge.style.background = sec.bg;
+                targetBadge.style.color = sec.fg;
+                targetBadge.style.border = `1px solid ${sec.border}`;
+                targetBadge.textContent = String(item.target_id || item.id || "");
+                leftMeta.appendChild(targetBadge);
+
+                if (item.source_provenance) {
+                    const prov = document.createElement("span");
+                    prov.className = "small text-muted";
+                    prov.textContent = String(item.source_provenance);
+                    leftMeta.appendChild(prov);
+                }
+                topRow.appendChild(leftMeta);
+
+                if (item.estimated_impact) {
+                    const imp = document.createElement("span");
+                    imp.className = "small text-muted";
+                    imp.textContent = String(item.estimated_impact);
+                    topRow.appendChild(imp);
+                }
+                card.appendChild(topRow);
+
+                if (item.issue) {
+                    const issueEl = document.createElement("div");
+                    issueEl.className = "small mb-1";
+                    const lbl = document.createElement("strong");
+                    lbl.textContent = "Issue: ";
+                    issueEl.append(lbl, document.createTextNode(String(item.issue)));
+                    card.appendChild(issueEl);
+                }
+                if (item.action) {
+                    const actEl = document.createElement("div");
+                    actEl.className = "small";
+                    const lbl = document.createElement("strong");
+                    lbl.textContent = "Action: ";
+                    actEl.append(lbl, document.createTextNode(String(item.action)));
+                    card.appendChild(actEl);
+                }
+                content.appendChild(card);
+            });
+        }
+
+        details.appendChild(content);
+        bodyEl.appendChild(details);
+    });
+}
+
+function renderJoinedReferenceIntegrity(refReport) {
+    const badge = document.getElementById("assessmentIntegrityBadge");
+    const resultsEl = document.getElementById("refAuditResults");
+    const errorEl = document.getElementById("refAuditError");
+    const loadingEl = document.getElementById("refAuditLoading");
+
+    if (loadingEl) loadingEl.classList.add("d-none");
+    if (errorEl) {
+        errorEl.textContent = "";
+        errorEl.classList.add("d-none");
+    }
+
+    if (!refReport || typeof refReport !== "object") {
+        if (badge) {
+            badge.textContent = "";
+            badge.classList.add("d-none");
+        }
+        return;
+    }
+
+    const verdicts = Array.isArray(refReport.verdicts) ? refReport.verdicts : [];
+    const summary = refReport.summary || {
+        total: verdicts.length,
+        verified: verdicts.filter(v => v && v.verdict === "verified").length,
+        unverified: verdicts.filter(v => v && v.verdict === "unverified").length,
+        contaminated: verdicts.filter(v => v && v.verdict === "contaminated").length
+    };
+    const vCount = Number(summary.verified || 0);
+    const uCount = Number(summary.unverified || 0);
+    const cCount = Number(summary.contaminated || 0);
+
+    if (badge) {
+        badge.textContent = `${vCount} Verified · ${uCount} Unverified · ${cCount} Contaminated`;
+        badge.className = `paper-badge border-0 ${
+            cCount > 0 ? "badge-rel-danger" : uCount > 0 ? "badge-rel-amber" : "badge-rel-novel"
+        }`;
+        badge.style.cursor = "pointer";
+        badge.classList.remove("d-none");
+    }
+
+    if (resultsEl && window.ResearchMateRefIntegrity) {
+        window.ResearchMateRefIntegrity.renderReport(resultsEl, refReport);
+        const sens = refReport.sensitivity;
+        if (sens && sens.all_evidence && sens.clean_only) {
+            const sensCard = document.createElement("div");
+            sensCard.className = "mt-3 p-3 rounded-3 border bg-light small";
+            const dNov = Number(sens.delta_novelty || 0);
+            const dFeas = Number(sens.delta_feasibility || 0);
+            const fmtDelta = n => (n > 0 ? `+${n}` : `${n}`);
+            const title = document.createElement("strong");
+            title.textContent = "Evidence-Sensitivity Delta (Zero-LLM Counterfactual): ";
+            const body = document.createElement("span");
+            body.textContent =
+                `Novelty ${sens.all_evidence.novelty_score} → ${sens.clean_only.novelty_score} (${fmtDelta(dNov)}) · ` +
+                `Feasibility ${sens.all_evidence.feasibility_score} → ${sens.clean_only.feasibility_score} (${fmtDelta(dFeas)})`;
+            sensCard.append(title, body);
+            resultsEl.prepend(sensCard);
+        }
+    }
 }
 
 async function assessDiscoveredPaper(paperId, paperTitle, hasPdf, forceRefresh = false) {
@@ -1932,10 +2649,15 @@ async function assessDiscoveredPaper(paperId, paperTitle, hasPdf, forceRefresh =
     const requestId = activeAssessmentRequestId;
 
     resetAssessmentModal(paperTitle, hasPdf ? "full_pdf" : "abstract_only");
+    const progressId = generateAssessmentRequestId();
+    startAssessmentProgressPolling(progressId, requestId);
     try {
-        const query = forceRefresh ? "?force_refresh=true" : "";
-        const data = await apiRequest(`${API}/papers/${encodeURIComponent(paperId)}/assess${query}`, {
+        const params = new URLSearchParams();
+        if (forceRefresh) params.set("force_refresh", "true");
+        params.set("request_id", progressId);
+        const data = await apiRequest(`${API}/papers/${encodeURIComponent(paperId)}/assess?${params.toString()}`, {
             method: "POST",
+            headers: { "X-Assessment-Request-Id": progressId },
             signal: controller.signal
         });
         if (requestId !== activeAssessmentRequestId) return;
@@ -1945,6 +2667,7 @@ async function assessDiscoveredPaper(paperId, paperTitle, hasPdf, forceRefresh =
         showAssessmentError(error.message);
     } finally {
         if (requestId !== activeAssessmentRequestId) return;
+        stopAssessmentProgressPolling();
         activeAssessmentController = null;
     }
 }
@@ -1978,10 +2701,14 @@ async function runUploadAssessment(title, idea, file, forceRefresh = false) {
         submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Assessing...';
     }
     resetAssessmentModal(displayTitle, modeHint);
+    const progressId = generateAssessmentRequestId();
+    formData.set("request_id", progressId);
+    startAssessmentProgressPolling(progressId, requestId);
 
     try {
-        const data = await apiRequest(`${API}/assess-upload`, {
+        const data = await apiRequest(`${API}/assess-upload?request_id=${encodeURIComponent(progressId)}`, {
             method: "POST",
+            headers: { "X-Assessment-Request-Id": progressId },
             body: formData,
             signal: controller.signal
         });
@@ -1992,6 +2719,7 @@ async function runUploadAssessment(title, idea, file, forceRefresh = false) {
         showAssessmentError(error.message);
     } finally {
         if (requestId !== activeAssessmentRequestId) return;
+        stopAssessmentProgressPolling();
         activeAssessmentController = null;
         if (submitBtn) {
             submitBtn.disabled = false;
@@ -3203,27 +3931,110 @@ function setGraphFullscreen(enabled) {
 }
 
 function switchAssessmentView(view) {
-    graphState.activeView = view === "graph" ? "graph" : "report";
+    graphState.activeView =
+        view === "graph" ? "graph" :
+        view === "refs" ? "refs" :
+        view === "plan" ? "plan" : "report";
     const reportView = document.getElementById("assessmentReportView");
     const graphView = document.getElementById("assessmentGraphView");
+    const refsView = document.getElementById("assessmentRefsView");
+    const planView = document.getElementById("assessmentPlanView");
     const reportBtn = document.getElementById("assessViewReportBtn");
     const graphBtn = document.getElementById("assessViewGraphBtn");
+    const refsBtn = document.getElementById("assessViewRefsBtn");
+    const planBtn = document.getElementById("assessViewPlanBtn");
 
+    const isReport = graphState.activeView === "report";
     const isGraph = graphState.activeView === "graph";
+    const isRefs = graphState.activeView === "refs";
+    const isPlan = graphState.activeView === "plan";
+
     if (!isGraph && graphState.fullscreen) setGraphFullscreen(false);
-    if (reportView) reportView.classList.toggle("d-none", isGraph);
+    if (reportView) reportView.classList.toggle("d-none", !isReport);
     if (graphView) graphView.classList.toggle("d-none", !isGraph);
+    if (refsView) refsView.classList.toggle("d-none", !isRefs);
+    if (planView) planView.classList.toggle("d-none", !isPlan);
+
     if (reportBtn) {
-        reportBtn.classList.toggle("active", !isGraph);
-        reportBtn.setAttribute("aria-selected", String(!isGraph));
+        reportBtn.classList.toggle("active", isReport);
+        reportBtn.setAttribute("aria-selected", String(isReport));
     }
     if (graphBtn) {
         graphBtn.classList.toggle("active", isGraph);
         graphBtn.setAttribute("aria-selected", String(isGraph));
     }
+    if (refsBtn) {
+        refsBtn.classList.toggle("active", isRefs);
+        refsBtn.setAttribute("aria-selected", String(isRefs));
+    }
+    if (planBtn) {
+        planBtn.classList.toggle("active", isPlan);
+        planBtn.setAttribute("aria-selected", String(isPlan));
+    }
 
     if (isGraph && graphState.model) {
         requestAnimationFrame(() => renderRelationGraph({ autoFit: true }));
+    }
+}
+
+async function runReferenceIntegrityAudit() {
+    const fileInput = document.getElementById("refAuditFileInput");
+    const excludeBox = document.getElementById("refAuditExcludeUnverified");
+    const runBtn = document.getElementById("refAuditRunBtn");
+    const loadingEl = document.getElementById("refAuditLoading");
+    const errorEl = document.getElementById("refAuditError");
+    const resultsEl = document.getElementById("refAuditResults");
+    if (!resultsEl) return;
+
+    const pickedFile = (fileInput && fileInput.files && fileInput.files[0]) ? fileInput.files[0] : null;
+    const sessionFile = (lastAssessmentAction && lastAssessmentAction.file) ? lastAssessmentAction.file : null;
+    const targetFile = pickedFile || sessionFile;
+
+    if (errorEl) {
+        errorEl.textContent = "";
+        errorEl.classList.add("d-none");
+    }
+    if (!targetFile) {
+        if (errorEl) {
+            errorEl.textContent = "Please choose a PDF file to audit references.";
+            errorEl.classList.remove("d-none");
+        }
+        return;
+    }
+    if (!targetFile.name.toLowerCase().endsWith(".pdf")) {
+        if (errorEl) {
+            errorEl.textContent = "Only PDF (.pdf) files are supported for Reference Integrity audit.";
+            errorEl.classList.remove("d-none");
+        }
+        return;
+    }
+    if (!window.ResearchMateRefIntegrity) {
+        if (errorEl) {
+            errorEl.textContent = "Reference Integrity UI module failed to load.";
+            errorEl.classList.remove("d-none");
+        }
+        return;
+    }
+
+    resultsEl.replaceChildren();
+    if (loadingEl) loadingEl.classList.remove("d-none");
+    if (runBtn) runBtn.disabled = true;
+
+    try {
+        const report = await window.ResearchMateRefIntegrity.auditPdf(
+            targetFile,
+            `${API}/references/audit-pdf`,
+            { excludeUnverified: Boolean(excludeBox && excludeBox.checked) }
+        );
+        window.ResearchMateRefIntegrity.renderReport(resultsEl, report);
+    } catch (error) {
+        if (errorEl) {
+            errorEl.textContent = error.message || "Reference audit failed.";
+            errorEl.classList.remove("d-none");
+        }
+    } finally {
+        if (loadingEl) loadingEl.classList.add("d-none");
+        if (runBtn) runBtn.disabled = false;
     }
 }
 
@@ -3260,8 +4071,18 @@ function bindGraphEventsOnce() {
 
     const reportBtn = document.getElementById("assessViewReportBtn");
     const graphBtn = document.getElementById("assessViewGraphBtn");
+    const refsBtn = document.getElementById("assessViewRefsBtn");
+    const planBtn = document.getElementById("assessViewPlanBtn");
+    const integrityBadge = document.getElementById("assessmentIntegrityBadge");
+    const refAuditRunBtn = document.getElementById("refAuditRunBtn");
+    const generateReimplBtn = document.getElementById("generateReimplBtn");
     if (reportBtn) reportBtn.addEventListener("click", () => switchAssessmentView("report"));
     if (graphBtn) graphBtn.addEventListener("click", () => switchAssessmentView("graph"));
+    if (refsBtn) refsBtn.addEventListener("click", () => switchAssessmentView("refs"));
+    if (planBtn) planBtn.addEventListener("click", () => switchAssessmentView("plan"));
+    if (integrityBadge) integrityBadge.addEventListener("click", () => switchAssessmentView("refs"));
+    if (refAuditRunBtn) refAuditRunBtn.addEventListener("click", runReferenceIntegrityAudit);
+    if (generateReimplBtn) generateReimplBtn.addEventListener("click", generateMethodologyReimplementation);
 
     const expandAllBtn = document.getElementById("graphExpandAllBtn");
     const collapseAllBtn = document.getElementById("graphCollapseAllBtn");

@@ -1,0 +1,2 @@
+system,fake_p,fake_r,fake_f1,mismatched_p,mismatched_r,mismatched_f1,retracted_p,retracted_r,retracted_f1,fpr_real_clean,fpr_real_hard,unverified_rate_real_hard,consistency_3run,runtime_sec,gemini_calls
+B: Deterministic,1.000,1.000,1.000,1.000,1.000,1.000,N/A,N/A,N/A,0.000,0.000,0.571,1.000,78.841,0

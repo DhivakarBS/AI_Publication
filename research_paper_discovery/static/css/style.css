@@ -3441,3 +3441,366 @@ body {
         animation-duration: 0.01ms !important;
     }
 }
+
+/* =========================================================
+   LIVE 6-STAGE ASSESSMENT PROGRESS CHECKLIST
+   ========================================================= */
+
+.assess-progress-card {
+    max-width: 560px;
+    margin: 8px auto;
+    text-align: left;
+    background: #FFFFFF;
+    border: 1px solid rgba(73, 49, 143, 0.14);
+    border-radius: 14px;
+    padding: 18px 20px;
+    box-shadow: 0 8px 24px rgba(36, 32, 68, 0.06);
+}
+
+.assess-progress-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.assess-progress-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    font-size: 12.8px;
+    color: #6B6688;
+    padding: 8px 11px;
+    border-radius: 9px;
+    background: #FAF9FF;
+    border: 1px solid rgba(73, 49, 143, 0.08);
+    transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.assess-stage-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.assess-stage-title {
+    line-height: 1.3;
+    font-weight: 600;
+}
+
+.assess-stage-desc {
+    font-size: 11.6px;
+    line-height: 1.35;
+    font-weight: 400;
+    color: #7D7898;
+}
+
+.assess-progress-icon {
+    width: 18px;
+    height: 18px;
+    margin-top: 1px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 800;
+}
+
+.assess-progress-item.is-pending .assess-progress-icon {
+    border: 2px solid #CBD5E1;
+    background: transparent;
+}
+
+.assess-progress-item.is-running {
+    color: #241B45;
+    font-weight: 600;
+    background: #EEF3FF;
+    border-color: rgba(69, 105, 245, 0.35);
+}
+
+.assess-progress-item.is-running .assess-progress-icon {
+    border: 2.2px solid rgba(69, 105, 245, 0.25);
+    border-top-color: #4569F5;
+    animation: assessSpin 0.8s linear infinite;
+}
+
+.assess-progress-item.is-done {
+    color: #146C43;
+    background: #EAF7F0;
+    border-color: rgba(25, 135, 84, 0.28);
+}
+
+.assess-progress-item.is-done .assess-progress-icon {
+    background: #198754;
+    color: #FFFFFF;
+}
+
+.assess-progress-item.is-error {
+    color: #B02A37;
+    background: #FDF0F2;
+    border-color: rgba(220, 53, 69, 0.3);
+}
+
+.assess-progress-item.is-error .assess-progress-icon {
+    background: #DC3545;
+    color: #FFFFFF;
+}
+
+@keyframes assessSpin {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .assess-progress-item.is-running .assess-progress-icon {
+        animation: none;
+        border-color: #4569F5;
+    }
+}
+
+/* =========================================================
+   METHODOLOGY RE-IMPLEMENTATION BLUEPRINT (EXECUTION PLAN)
+   ========================================================= */
+
+.reimpl-callout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #F5F3FF 0%, #EEF3FF 100%);
+    border: 1px solid rgba(73, 49, 143, 0.2);
+}
+
+.reimpl-callout-copy {
+    flex: 1 1 280px;
+    min-width: 0;
+}
+
+.reimpl-generate-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-weight: 600;
+    background: linear-gradient(135deg, #49318F 0%, #4569F5 100%);
+    border: none;
+    border-radius: 9px;
+    padding: 7px 13px;
+    box-shadow: 0 4px 14px rgba(69, 105, 245, 0.24);
+}
+
+.reimpl-generate-btn:hover:not(:disabled) {
+    filter: brightness(1.06);
+}
+
+.reimpl-cost-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.22);
+    color: #FFFFFF;
+}
+
+.reimpl-loading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 16px;
+    border-radius: 10px;
+    background: #EEF3FF;
+    border: 1px solid rgba(69, 105, 245, 0.28);
+    color: #241B45;
+}
+
+.reimpl-exec-banner {
+    padding: 13px 16px;
+    margin-bottom: 12px;
+    border-radius: 11px;
+    background: #F4F1FF;
+    border-left: 4px solid #49318F;
+    color: #241B45;
+}
+
+.reimpl-exec-label {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: #49318F;
+    margin-bottom: 4px;
+}
+
+.reimpl-card {
+    border: 1px solid rgba(73, 49, 143, 0.16);
+    border-radius: 11px;
+    background: #FFFFFF;
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+
+.reimpl-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 14px;
+    background: #FAF9FF;
+    border-bottom: 1px solid rgba(73, 49, 143, 0.12);
+    color: #241B45;
+}
+
+.reimpl-card-header h6 {
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.reimpl-count-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: #EFEDFF;
+    color: #49318F;
+}
+
+.reimpl-card-body {
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.reimpl-item {
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1px solid rgba(73, 49, 143, 0.12);
+    background: #FCFDFE;
+}
+
+.reimpl-diff-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.reimpl-diff-box {
+    padding: 8px 10px;
+    border-radius: 8px;
+}
+
+.reimpl-diff-box.is-current {
+    background: #FDF2F2;
+    border: 1px solid rgba(220, 53, 69, 0.22);
+}
+
+.reimpl-diff-box.is-proposed {
+    background: #ECFDF5;
+    border: 1px solid rgba(25, 135, 84, 0.25);
+}
+
+.reimpl-diff-label {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #4B5563;
+    margin-bottom: 3px;
+}
+
+.reimpl-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.reimpl-impact-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.reimpl-impact-box {
+    padding: 10px 12px;
+    border-radius: 9px;
+    background: #EEF3FF;
+    border: 1px solid rgba(69, 105, 245, 0.22);
+}
+
+.reimpl-target-pill {
+    font-size: 10.8px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #EFEDFF;
+    color: #49318F;
+    border: 1px solid rgba(73, 49, 143, 0.22);
+}
+
+.reimpl-tag {
+    font-size: 10.8px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #F1F5F9;
+    color: #334155;
+    border: 1px solid #CBD5E1;
+}
+
+.reimpl-type-pill {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.reimpl-type-pill.is-dataset {
+    background: #DBEAFE;
+    color: #1E40AF;
+}
+
+.reimpl-type-pill.is-baseline {
+    background: #FEF3C7;
+    color: #92400E;
+}
+
+.reimpl-type-pill.is-control {
+    background: #DCFCE7;
+    color: #166534;
+}
+
+.reimpl-phase-pill {
+    font-size: 10.8px;
+    font-weight: 800;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: #49318F;
+    color: #FFFFFF;
+}
+
+.reimpl-task-list {
+    padding-left: 18px;
+    color: #334155;
+}
+
+.reimpl-highlight-text {
+    color: #14532D;
+}
+
+@media (max-width: 767.98px) {
+    .reimpl-diff-grid,
+    .reimpl-two-col,
+    .reimpl-impact-grid {
+        grid-template-columns: 1fr;
+    }
+}
+

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -9,31 +10,184 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import threading
+import time
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel, Field
 import pymupdf as fitz
+from starlette.concurrency import run_in_threadpool
 
+from .execution_plan import (
+    build_deterministic_execution_plan,
+    build_reimplementation_cache_key,
+    generate_reimplementation_plan_llm,
+)
 from .live_runner import (
     BASE_DIR,
     REPORTS_DIR,
     build_assessment_cache_key,
     resolve_collection_name,
     run_assessment,
+    warmup_retrieval_models,
 )
 from .pdf_highlighter import extract_highlights_from_assessment, highlight_pdf_evidence
+from .reference_integrity.router import (
+    audit_pdf_with_assessment,
+    router as reference_integrity_router,
+)
 
 DATA_DIR = BASE_DIR / "data"
 DATASET_PAPERS_DIR = BASE_DIR / "dataset" / "papers"
 HIGHLIGHTED_DIR = REPORTS_DIR / "highlighted"
+REIMPL_CACHE_DIR = REPORTS_DIR / "reimplementation_cache"
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Warm up embedding and cross-encoder singletons once at startup."""
+    if os.getenv("RI_WARMUP_MODELS", "1").strip() != "0":
+        t0 = time.perf_counter()
+        try:
+            status = await run_in_threadpool(warmup_retrieval_models)
+            print(
+                f"[info] Model warmup finished in {time.perf_counter() - t0:.2f}s "
+                f"(embedding={status.get('embedding_loaded')}, reranker={status.get('reranker_loaded')})."
+            )
+        except Exception as exc:
+            print(f"[warn] Model warmup failed ({exc}); models will load lazily on first request.")
+    yield
+
 
 app = FastAPI(
     title="Research Intelligence API",
     description="LLM-backed Novelty, Feasibility & Research Gap assessment with PDF evidence highlighting.",
     version="2.0.0",
+    lifespan=_lifespan,
 )
+app.include_router(reference_integrity_router)
+
+_PROGRESS_STAGES: tuple[tuple[str, str], ...] = (
+    ("extract_facts", "Extracting PDF facts & sections"),
+    ("retrieval", "Retrieving & reranking evidence (ChromaDB + OpenAlex)"),
+    ("llm_assessment", "Evaluating Novelty, Feasibility & Research Gaps"),
+    ("claim_traceability", "Verifying U# ↔ P# claim provenance"),
+    ("reference_integrity", "Auditing Reference Integrity (0 LLM calls)"),
+    ("execution_plan", "Building Execution Plan (0 LLM calls)"),
+)
+_PROGRESS_TTL_SECONDS = 600.0
+_PROGRESS_LOCK = threading.Lock()
+ASSESS_PROGRESS: dict[str, dict[str, Any]] = {}
+
+
+def _prune_old_progress(now: float) -> None:
+    stale = [
+        rid for rid, rec in ASSESS_PROGRESS.items()
+        if (now - float(rec.get("_ts", 0.0))) > _PROGRESS_TTL_SECONDS
+    ]
+    for rid in stale:
+        ASSESS_PROGRESS.pop(rid, None)
+
+
+def _init_progress(request_id: str | None) -> str | None:
+    rid = (request_id or "").strip()
+    if not rid:
+        return None
+    now = time.time()
+    iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
+    with _PROGRESS_LOCK:
+        _prune_old_progress(now)
+        ASSESS_PROGRESS[rid] = {
+            "request_id": rid,
+            "current_stage": _PROGRESS_STAGES[0][0],
+            "stages": [
+                {"key": key, "label": label, "status": "pending"}
+                for key, label in _PROGRESS_STAGES
+            ],
+            "updated_at": iso,
+            "_ts": now,
+        }
+    return rid
+
+
+def _update_progress(request_id: str | None, stage_key: str, status: str) -> None:
+    if not request_id:
+        return
+    now = time.time()
+    iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
+    with _PROGRESS_LOCK:
+        rec = ASSESS_PROGRESS.get(request_id)
+        if rec is None:
+            return
+        for st in rec["stages"]:
+            if st["key"] == stage_key:
+                st["status"] = status
+                break
+        if status == "running":
+            rec["current_stage"] = stage_key
+        rec["updated_at"] = iso
+        rec["_ts"] = now
+
+
+def _mark_current_progress_error(request_id: str | None) -> None:
+    if not request_id:
+        return
+    now = time.time()
+    iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
+    with _PROGRESS_LOCK:
+        rec = ASSESS_PROGRESS.get(request_id)
+        if rec is None:
+            return
+        target = rec.get("current_stage") or "llm_assessment"
+        for st in rec["stages"]:
+            if st["key"] == target:
+                st["status"] = "error"
+                break
+        rec["updated_at"] = iso
+        rec["_ts"] = now
+
+
+def _mark_all_progress_done(request_id: str | None) -> None:
+    if not request_id:
+        return
+    now = time.time()
+    iso = datetime.fromtimestamp(now, tz=timezone.utc).isoformat()
+    with _PROGRESS_LOCK:
+        rec = ASSESS_PROGRESS.get(request_id)
+        if rec is None:
+            return
+        for st in rec["stages"]:
+            st["status"] = "done"
+        rec["current_stage"] = _PROGRESS_STAGES[-1][0]
+        rec["updated_at"] = iso
+        rec["_ts"] = now
+
+
+@app.get("/assess-progress/{request_id}")
+def get_assess_progress(request_id: str) -> dict[str, Any]:
+    """Return live stage-by-stage progress for an in-flight or completed assessment."""
+    rid = (request_id or "").strip()
+    now = time.time()
+    with _PROGRESS_LOCK:
+        _prune_old_progress(now)
+        rec = ASSESS_PROGRESS.get(rid)
+        if rec is None:
+            return {
+                "request_id": rid,
+                "current_stage": "",
+                "stages": [
+                    {"key": key, "label": label, "status": "pending"}
+                    for key, label in _PROGRESS_STAGES
+                ],
+                "updated_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+            }
+        return {
+            "request_id": rec["request_id"],
+            "current_stage": rec["current_stage"],
+            "stages": [dict(s) for s in rec["stages"]],
+            "updated_at": rec["updated_at"],
+        }
 
 
 class AssessRequest(BaseModel):
@@ -55,6 +209,29 @@ class AssessRequest(BaseModel):
     force_refresh: bool = Field(
         default=False,
         description="Bypass assessment cache and re-run the full pipeline.",
+    )
+    request_id: str | None = Field(
+        default=None,
+        description="Optional progress tracking request ID.",
+    )
+
+
+class ReimplementRequest(BaseModel):
+    assessment: dict[str, Any] | None = Field(
+        default=None,
+        description="Full assessment JSON object from /assess or /assess-pdf.",
+    )
+    report_id: str | None = Field(
+        default=None,
+        description="Optional saved report ID to load from storage/reports/.",
+    )
+    provider: str | None = Field(
+        default=None,
+        description="Optional LLM provider override ('gemini', 'groq', or 'ollama').",
+    )
+    force_refresh: bool = Field(
+        default=False,
+        description="Bypass re-implementation cache and invoke the LLM again.",
     )
 
 
@@ -196,7 +373,11 @@ def health() -> dict[str, str]:
 
 
 @app.post("/assess")
-def assess(request: AssessRequest) -> dict[str, Any]:
+def assess(
+    request: AssessRequest,
+    request_id_query: str | None = Query(default=None, alias="request_id"),
+    x_assessment_request_id: str | None = Header(default=None, alias="X-Assessment-Request-Id"),
+) -> dict[str, Any]:
     """Run hybrid retrieval + LLM assessment with deterministic file-based caching."""
     idea = request.idea.strip()
     if not idea:
@@ -205,6 +386,7 @@ def assess(request: AssessRequest) -> dict[str, Any]:
             detail="Field 'idea' must be a non-empty string.",
         )
 
+    rid = _init_progress(x_assessment_request_id or request.request_id or request_id_query)
     active_collection = resolve_collection_name()
     cache_key = build_assessment_cache_key(
         mode="abstract_only",
@@ -218,6 +400,9 @@ def assess(request: AssessRequest) -> dict[str, Any]:
         cached = _load_cached_assessment(cache_key)
         if cached is not None:
             cached["cached"] = True
+            if "execution_plan" not in cached:
+                cached["execution_plan"] = build_deterministic_execution_plan(cached)
+            _mark_all_progress_done(rid)
             return cached
 
     try:
@@ -228,13 +413,19 @@ def assess(request: AssessRequest) -> dict[str, Any]:
             use_openalex=request.use_openalex,
             max_per_paper=request.max_per_paper,
             paper_id=request.paper_id,
+            progress_callback=(lambda stage, status: _update_progress(rid, stage, status)) if rid else None,
         )
     except Exception as exc:
+        _mark_current_progress_error(rid)
         raise HTTPException(
             status_code=502,
             detail=f"Assessment provider error: {exc}",
         ) from exc
 
+    _update_progress(rid, "reference_integrity", "done")
+    _update_progress(rid, "execution_plan", "running")
+    result["execution_plan"] = build_deterministic_execution_plan(result)
+    _update_progress(rid, "execution_plan", "done")
     _persist_assessment(result, cache_key)
     result["cached"] = False
     return result
@@ -250,6 +441,9 @@ async def assess_pdf(
     use_openalex: bool = Form(True, description="Whether to supplement ChromaDB chunks with recent OpenAlex papers."),
     paper_id: str | None = Form(None, description="Optional discovered paper identifier."),
     force_refresh: bool = Form(False, description="Bypass assessment cache and re-run the full pipeline."),
+    request_id: str | None = Form(None, description="Optional progress tracking request ID."),
+    request_id_query: str | None = Query(default=None, alias="request_id"),
+    x_assessment_request_id: str | None = Header(default=None, alias="X-Assessment-Request-Id"),
 ) -> dict[str, Any]:
     """Run assessment using an uploaded PDF's cached facts with SHA-256 assessment caching."""
     cleaned_idea = (idea or "").strip()
@@ -266,6 +460,7 @@ async def assess_pdf(
             detail="Uploaded file must be a PDF (.pdf).",
         )
 
+    rid = _init_progress(x_assessment_request_id or request_id or request_id_query)
     content = await file.read()
     pdf_sha256 = hashlib.sha256(content).hexdigest()
     active_collection = resolve_collection_name()
@@ -279,41 +474,166 @@ async def assess_pdf(
         paper_id=paper_id,
     )
     if not force_refresh:
-        cached = _load_cached_assessment(cache_key)
+        cached = await run_in_threadpool(_load_cached_assessment, cache_key)
         if cached is not None:
             cached["cached"] = True
+            # Preserve existing v9 cache compatibility: attach reference_integrity lazily without invalidating.
+            if "reference_integrity" not in cached:
+                _update_progress(rid, "reference_integrity", "running")
+
+                def _run_cached_ref_audit() -> None:
+                    tmp_ref_path: Path | None = None
+                    try:
+                        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+                            tmp_file.write(content)
+                            tmp_ref_path = Path(tmp_file.name)
+                        ref_report = audit_pdf_with_assessment(tmp_ref_path, cached, use_cache=True)
+                        cached["reference_integrity"] = ref_report.model_dump()
+                    except Exception as exc:
+                        print(f"[warn] Reference integrity check skipped on cached PDF ({exc}).")
+                    finally:
+                        if tmp_ref_path is not None and tmp_ref_path.exists():
+                            try:
+                                tmp_ref_path.unlink()
+                            except OSError:
+                                pass
+
+                await run_in_threadpool(_run_cached_ref_audit)
+            if "execution_plan" not in cached:
+                cached["execution_plan"] = build_deterministic_execution_plan(cached)
+            _mark_all_progress_done(rid)
             return cached
 
-    tmp_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
-            tmp_file.write(content)
-            tmp_path = Path(tmp_file.name)
+    t_total = time.perf_counter()
+    stage_t0: dict[str, float] = {}
 
-        result = run_assessment(
-            idea=cleaned_idea,
-            top_k=top_k,
-            provider=provider,
-            use_openalex=use_openalex,
-            max_per_paper=max_per_paper,
-            pdf_path=str(tmp_path),
-            paper_id=paper_id,
-        )
+    def _stage_event(stage: str, status: str) -> None:
+        if status == "running":
+            stage_t0[stage] = time.perf_counter()
+        elif status in ("done", "error") and stage in stage_t0:
+            elapsed = time.perf_counter() - stage_t0.pop(stage)
+            print(f"[timing] assess_pdf::{stage}: {elapsed:.2f}s ({status})")
+        _update_progress(rid, stage, status)
+
+    def _run_full_pdf_pipeline() -> dict[str, Any]:
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
+                tmp_file.write(content)
+                tmp_path = Path(tmp_file.name)
+
+            res = run_assessment(
+                idea=cleaned_idea,
+                top_k=top_k,
+                provider=provider,
+                use_openalex=use_openalex,
+                max_per_paper=max_per_paper,
+                pdf_path=str(tmp_path),
+                paper_id=paper_id,
+                progress_callback=_stage_event,
+            )
+            _stage_event("reference_integrity", "running")
+            try:
+                ref_report = audit_pdf_with_assessment(tmp_path, res, use_cache=True)
+                res["reference_integrity"] = ref_report.model_dump()
+                _stage_event("reference_integrity", "done")
+            except Exception as exc:
+                print(f"[warn] Reference integrity check skipped ({exc}).")
+                _stage_event("reference_integrity", "error")
+            _stage_event("execution_plan", "running")
+            res["execution_plan"] = build_deterministic_execution_plan(res)
+            _stage_event("execution_plan", "done")
+            print(f"[timing] assess_pdf::total: {time.perf_counter() - t_total:.2f}s")
+            return res
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+
+    try:
+        # Offload blocking PDF/retrieval/LLM pipeline so GET /assess-progress/{id} stays responsive.
+        result = await run_in_threadpool(_run_full_pdf_pipeline)
     except Exception as exc:
+        _mark_current_progress_error(rid)
+        print(f"[timing] assess_pdf::total: {time.perf_counter() - t_total:.2f}s (failed)")
         raise HTTPException(
             status_code=502,
             detail=f"PDF assessment provider error: {exc}",
         ) from exc
-    finally:
-        if tmp_path is not None and tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
 
-    _persist_assessment(result, cache_key)
+    await run_in_threadpool(_persist_assessment, result, cache_key)
     result["cached"] = False
     return result
+
+
+@app.post("/execution-plan/reimplement")
+def reimplement_execution_plan(request: ReimplementRequest) -> dict[str, Any]:
+    """Generate (or return cached) 1-LLM-call Methodology Re-Implementation Blueprint."""
+    assessment: dict[str, Any] | None = None
+    effective_report_id: str | None = (request.report_id or "").strip() or None
+
+    if isinstance(request.assessment, dict) and request.assessment:
+        assessment = request.assessment
+        if not effective_report_id and assessment.get("report_id"):
+            effective_report_id = str(assessment.get("report_id")).strip() or None
+    elif effective_report_id:
+        resolved_id, _path, loaded = _load_report(report_id=effective_report_id)
+        assessment = loaded
+        effective_report_id = resolved_id
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide either a non-empty 'assessment' object or a valid 'report_id'.",
+        )
+
+    provider_label = (request.provider or os.getenv("LLM_PROVIDER") or "gemini").strip().lower()
+    cache_key = build_reimplementation_cache_key(
+        assessment,
+        report_id=effective_report_id,
+        provider=provider_label,
+    )
+    cache_path = REIMPL_CACHE_DIR / f"{cache_key}.json"
+
+    if not request.force_refresh and cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8-sig"))
+            if isinstance(cached, dict) and isinstance(cached.get("plan"), dict):
+                return {
+                    "plan": cached["plan"],
+                    "cached": True,
+                    "cache_key": cache_key,
+                    "report_id": effective_report_id,
+                    "provider": cached.get("provider") or provider_label,
+                }
+        except Exception:
+            pass
+
+    try:
+        plan = generate_reimplementation_plan_llm(assessment, provider=request.provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    result_payload = {
+        "plan": plan,
+        "cached": False,
+        "cache_key": cache_key,
+        "report_id": effective_report_id,
+        "provider": provider_label,
+    }
+    try:
+        REIMPL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps({**result_payload, "cached": False}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+    return result_payload
 
 
 @app.get("/assessments")

@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import Any
 
@@ -15,6 +16,7 @@ DEFAULT_CACHE_DIR = Path(__file__).resolve().parent.parent / "storage" / "cache"
 DEFAULT_TTL_SECONDS = 24 * 3600
 DEFAULT_RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
+_RERANKER_LOCK = threading.Lock()
 _RERANKER_MODEL: Any = None
 _RERANKER_LOAD_FAILED = False
 
@@ -132,22 +134,38 @@ def reciprocal_rank_fusion(
 
 
 def _get_reranker() -> Any:
-    """Lazy-load the cross-encoder reranker once per process; return None if unavailable."""
+    """Thread-safe lazy singleton for the cross-encoder reranker; return None if unavailable."""
     global _RERANKER_MODEL, _RERANKER_LOAD_FAILED
     if _RERANKER_LOAD_FAILED:
         return None
     if _RERANKER_MODEL is not None:
         return _RERANKER_MODEL
 
-    try:
-        from sentence_transformers import CrossEncoder
+    with _RERANKER_LOCK:
+        if _RERANKER_LOAD_FAILED:
+            return None
+        if _RERANKER_MODEL is not None:
+            return _RERANKER_MODEL
 
-        model_name = os.getenv("RI_RERANKER_MODEL", DEFAULT_RERANKER_MODEL)
-        _RERANKER_MODEL = CrossEncoder(model_name)
-        return _RERANKER_MODEL
-    except Exception:
-        _RERANKER_LOAD_FAILED = True
-        return None
+        try:
+            from sentence_transformers import CrossEncoder
+
+            model_name = os.getenv("RI_RERANKER_MODEL", DEFAULT_RERANKER_MODEL)
+            print(f"[info] Loading reranker model: {model_name}")
+            _RERANKER_MODEL = CrossEncoder(model_name)
+            print("[info] Reranker model loaded successfully.")
+            return _RERANKER_MODEL
+        except Exception as exc:
+            print(f"[warn] Could not load reranker model ({exc}); falling back to RRF order.")
+            _RERANKER_LOAD_FAILED = True
+            return None
+
+
+def warmup_reranker() -> bool:
+    """Eagerly load the cross-encoder reranker once (e.g., at FastAPI startup)."""
+    if os.getenv("RI_DISABLE_RERANK", "").strip() == "1":
+        return False
+    return _get_reranker() is not None
 
 
 def rerank_evidence(

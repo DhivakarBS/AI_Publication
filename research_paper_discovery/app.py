@@ -3,6 +3,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from fastapi.responses import HTMLResponse
+from starlette.concurrency import run_in_threadpool
 from dotenv import load_dotenv
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,9 @@ load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 RI_API_URL = os.getenv("RI_API_URL", "http://127.0.0.1:8001").rstrip("/")
-RI_TIMEOUT_SECONDS = 180
+RI_CONNECT_TIMEOUT_SECONDS = 10.0
+RI_READ_TIMEOUT_SECONDS = 300.0
+RI_TIMEOUT = (RI_CONNECT_TIMEOUT_SECONDS, RI_READ_TIMEOUT_SECONDS)
 
 app = FastAPI(
     title="Research Paper Discovery System",
@@ -363,20 +366,35 @@ def _call_ri_assess_pdf(
     idea: str,
     paper_id: Optional[str] = None,
     force_refresh: bool = False,
+    request_id: Optional[str] = None,
 ) -> dict:
     data: dict[str, str] = {"idea": idea}
     if paper_id:
         data["paper_id"] = str(paper_id)
     if force_refresh:
         data["force_refresh"] = "true"
+    rid = (request_id or "").strip()
+    if rid:
+        data["request_id"] = rid
+    headers = {"X-Assessment-Request-Id": rid} if rid else None
     try:
         response = requests.post(
             f"{RI_API_URL}/assess-pdf",
             files={"file": (filename, file_bytes, "application/pdf")},
             data=data,
-            timeout=RI_TIMEOUT_SECONDS
+            headers=headers,
+            timeout=RI_TIMEOUT,
         )
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+    except requests.exceptions.Timeout as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"Research Intelligence server at {RI_API_URL} timed out after "
+                f"{int(RI_READ_TIMEOUT_SECONDS)}s while running /assess-pdf. "
+                "The assessment may still finish and cache on the backend."
+            ),
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
         raise HTTPException(
             status_code=503,
             detail=f"Research Intelligence server is unreachable at {RI_API_URL}. Ensure it is running."
@@ -394,17 +412,31 @@ def _call_ri_assess_json(
     idea: str,
     paper_id: Optional[str] = None,
     force_refresh: bool = False,
+    request_id: Optional[str] = None,
 ) -> dict:
     body: dict[str, object] = {"idea": idea, "force_refresh": bool(force_refresh)}
     if paper_id:
         body["paper_id"] = str(paper_id)
+    rid = (request_id or "").strip()
+    if rid:
+        body["request_id"] = rid
+    headers = {"X-Assessment-Request-Id": rid} if rid else None
     try:
         response = requests.post(
             f"{RI_API_URL}/assess",
             json=body,
-            timeout=RI_TIMEOUT_SECONDS
+            headers=headers,
+            timeout=RI_TIMEOUT,
         )
-    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
+    except requests.exceptions.Timeout as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"Research Intelligence server at {RI_API_URL} timed out after "
+                f"{int(RI_READ_TIMEOUT_SECONDS)}s while running /assess."
+            ),
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
         raise HTTPException(
             status_code=503,
             detail=f"Research Intelligence server is unreachable at {RI_API_URL}. Ensure it is running."
@@ -421,8 +453,11 @@ def _call_ri_assess_json(
 @app.post("/api/papers/{paper_id}/assess")
 def assess_discovered_paper(
     paper_id: str,
+    request: Request,
     force_refresh: bool = Query(False),
+    request_id: Optional[str] = Query(None),
 ):
+    req_id = (request.headers.get("X-Assessment-Request-Id") or request_id or "").strip() or None
     conn = None
     cur = None
     try:
@@ -472,22 +507,33 @@ def assess_discovered_paper(
             idea=idea,
             paper_id=paper_id,
             force_refresh=force_refresh,
+            request_id=req_id,
         )
 
     return _call_ri_assess_json(
         idea,
         paper_id=paper_id,
         force_refresh=force_refresh,
+        request_id=req_id,
     )
 
 
 @app.post("/api/assess-upload")
 async def assess_uploaded_paper(
+    request: Request,
     file: Optional[UploadFile] = File(None),
     idea: str = Form(""),
     title: str = Form(""),
     force_refresh: bool = Form(False),
+    request_id: Optional[str] = Form(None),
+    request_id_query: Optional[str] = Query(None, alias="request_id"),
 ):
+    req_id = (
+        request.headers.get("X-Assessment-Request-Id")
+        or request_id
+        or request_id_query
+        or ""
+    ).strip() or None
     cleaned_title = (title or "").strip()
     cleaned_idea = (idea or "").strip()
     combined_idea = ". ".join(part for part in (cleaned_title, cleaned_idea) if part)
@@ -514,14 +560,81 @@ async def assess_uploaded_paper(
                 detail="Uploaded PDF file is empty."
             )
         effective_idea = combined_idea or f"Assess uploaded paper: {filename}"
-        return _call_ri_assess_pdf(
-            file_bytes=content,
-            filename=filename,
-            idea=effective_idea,
-            force_refresh=force_refresh,
+        # Offload blocking requests.post() so GET /api/assess-progress/{id} stays responsive.
+        return await run_in_threadpool(
+            _call_ri_assess_pdf,
+            content,
+            filename,
+            effective_idea,
+            None,
+            force_refresh,
+            req_id,
         )
 
-    return _call_ri_assess_json(combined_idea, force_refresh=force_refresh)
+    return await run_in_threadpool(_call_ri_assess_json, combined_idea, None, force_refresh, req_id)
+
+
+@app.get("/api/assess-progress/{request_id}")
+def proxy_assess_progress(request_id: str):
+    try:
+        response = requests.get(
+            f"{RI_API_URL}/assess-progress/{request_id}",
+            timeout=(3.0, 5.0),
+        )
+        if response.ok:
+            return response.json()
+    except requests.exceptions.RequestException:
+        pass
+    raise HTTPException(status_code=503, detail="Progress status unavailable.")
+
+
+@app.post("/api/execution-plan/reimplement")
+def proxy_reimplement_execution_plan(payload: dict):
+    """Proxy on-demand 1-LLM-call Methodology Re-Implementation Blueprint to :8001."""
+    if not isinstance(payload, dict) or (not payload.get("assessment") and not payload.get("report_id")):
+        raise HTTPException(
+            status_code=400,
+            detail="Request body must include 'assessment' or 'report_id'.",
+        )
+
+    try:
+        response = requests.post(
+            f"{RI_API_URL}/execution-plan/reimplement",
+            json=payload,
+            timeout=(10.0, 120.0),
+        )
+    except requests.exceptions.Timeout as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"Research Intelligence server at {RI_API_URL} timed out after 120s "
+                "while generating the methodology re-implementation plan."
+            ),
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Research Intelligence server is unreachable at {RI_API_URL}. Ensure it is running."
+        ) from exc
+    except requests.exceptions.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to contact Research Intelligence server: {str(exc)}"
+        ) from exc
+
+    if not response.ok:
+        detail = response.text[:300]
+        try:
+            err_body = response.json()
+            if isinstance(err_body, dict) and err_body.get("detail"):
+                detail = str(err_body["detail"])
+        except ValueError:
+            pass
+        raise HTTPException(
+            status_code=response.status_code if response.status_code in (400, 404) else 502,
+            detail=detail,
+        )
+    return response.json()
 
 
 @app.get("/api/assessments")
@@ -575,3 +688,62 @@ def proxy_get_assessment(report_id: str):
             detail=detail,
         )
     return response.json()
+
+
+@app.post("/api/references/audit-pdf")
+async def proxy_reference_audit_pdf(
+    file: UploadFile = File(...),
+    exclude_unverified: bool = Form(False),
+    use_llm_fallback: bool = Form(False),
+):
+    filename = (file.filename or "paper.pdf").strip()
+    if not filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be a PDF (.pdf).")
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
+
+    try:
+        response = requests.post(
+            f"{RI_API_URL}/references/audit-pdf",
+            files={"file": (filename, content, "application/pdf")},
+            data={
+                "exclude_unverified": str(exclude_unverified).lower(),
+                "use_llm_fallback": str(use_llm_fallback).lower(),
+            },
+            timeout=RI_TIMEOUT,
+        )
+    except requests.exceptions.Timeout as exc:
+        raise HTTPException(
+            status_code=504,
+            detail=(
+                f"Research Intelligence server at {RI_API_URL} timed out after "
+                f"{int(RI_READ_TIMEOUT_SECONDS)}s while running /references/audit-pdf."
+            ),
+        ) from exc
+    except requests.exceptions.ConnectionError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Research Intelligence server is unreachable at {RI_API_URL}. Ensure it is running."
+        ) from exc
+    except requests.exceptions.RequestException as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Failed to contact Research Intelligence server: {str(exc)}"
+        ) from exc
+
+    if not response.ok:
+        detail = response.text[:300]
+        try:
+            err_body = response.json()
+            if isinstance(err_body, dict) and err_body.get("detail"):
+                detail = str(err_body["detail"])
+        except ValueError:
+            pass
+        raise HTTPException(
+            status_code=response.status_code if response.status_code in (400, 404) else 502,
+            detail=detail,
+        )
+    return response.json()
+

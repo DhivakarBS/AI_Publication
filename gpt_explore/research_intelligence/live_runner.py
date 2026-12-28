@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 from typing import Any
 
@@ -29,6 +30,7 @@ from .retrieval_engine import (
     diversify_evidence,
     reciprocal_rank_fusion,
     rerank_evidence,
+    warmup_reranker,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -84,7 +86,10 @@ def build_assessment_cache_key(
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-# Lazy module-level singletons to avoid reloading heavy models on repeat API requests.
+# Thread-safe module-level singletons to avoid reloading heavy models on repeat/concurrent requests.
+_EMBEDDING_LOCK = threading.Lock()
+_CHROMA_LOCK = threading.Lock()
+_VECTOR_LOCK = threading.Lock()
 _EMBEDDING_SERVICE: Any = None
 _CHROMA_CLIENT: Any = None
 _VECTOR_SERVICE: Any = None
@@ -143,36 +148,65 @@ def _load_corpus_metadata(csv_path: Path | None = None) -> dict[str, dict[str, A
 
 
 def _get_embedding_service() -> Any:
+    """Thread-safe lazy singleton for EmbeddingService (SentenceTransformer)."""
     global _EMBEDDING_SERVICE
-    if _EMBEDDING_SERVICE is None:
-        scripts_path = str(SCRIPTS_DIR)
-        if scripts_path not in sys.path:
-            sys.path.insert(0, scripts_path)
-        from embedding_service import EmbeddingService
+    if _EMBEDDING_SERVICE is not None:
+        return _EMBEDDING_SERVICE
 
-        _EMBEDDING_SERVICE = EmbeddingService()
+    with _EMBEDDING_LOCK:
+        if _EMBEDDING_SERVICE is None:
+            scripts_path = str(SCRIPTS_DIR)
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from embedding_service import EmbeddingService
+
+            _EMBEDDING_SERVICE = EmbeddingService()
     return _EMBEDDING_SERVICE
 
 
 def _get_chroma_client(db_dir: Path = VECTOR_DB_DIR) -> Any:
+    """Thread-safe lazy singleton for the persistent ChromaDB client."""
     global _CHROMA_CLIENT
-    if _CHROMA_CLIENT is None:
-        import chromadb
+    if _CHROMA_CLIENT is not None:
+        return _CHROMA_CLIENT
 
-        _CHROMA_CLIENT = chromadb.PersistentClient(path=str(db_dir))
+    with _CHROMA_LOCK:
+        if _CHROMA_CLIENT is None:
+            import chromadb
+
+            _CHROMA_CLIENT = chromadb.PersistentClient(path=str(db_dir))
     return _CHROMA_CLIENT
 
 
 def _get_vector_service(db_dir: Path = VECTOR_DB_DIR) -> Any:
+    """Thread-safe lazy singleton for VectorService."""
     global _VECTOR_SERVICE
-    if _VECTOR_SERVICE is None:
-        scripts_path = str(SCRIPTS_DIR)
-        if scripts_path not in sys.path:
-            sys.path.insert(0, scripts_path)
-        from vector_service import VectorService
+    if _VECTOR_SERVICE is not None:
+        return _VECTOR_SERVICE
 
-        _VECTOR_SERVICE = VectorService(str(db_dir))
+    with _VECTOR_LOCK:
+        if _VECTOR_SERVICE is None:
+            scripts_path = str(SCRIPTS_DIR)
+            if scripts_path not in sys.path:
+                sys.path.insert(0, scripts_path)
+            from vector_service import VectorService
+
+            _VECTOR_SERVICE = VectorService(str(db_dir))
     return _VECTOR_SERVICE
+
+
+def warmup_retrieval_models() -> dict[str, bool]:
+    """Eagerly load the embedding and reranker singletons once at server startup."""
+    status = {"embedding_loaded": False, "reranker_loaded": False}
+    try:
+        status["embedding_loaded"] = _get_embedding_service() is not None
+    except Exception as exc:
+        print(f"[warn] Embedding model warmup skipped ({exc}).")
+    try:
+        status["reranker_loaded"] = warmup_reranker()
+    except Exception as exc:
+        print(f"[warn] Reranker model warmup skipped ({exc}).")
+    return status
 
 
 def _list_collection_names(db_dir: Path) -> list[str]:
@@ -1345,6 +1379,7 @@ def run_assessment(
     uploaded_doi: str | None = None,
     uploaded_title: str | None = None,
     uploaded_text: str | None = None,
+    progress_callback: Any = None,
 ) -> dict[str, Any]:
     """Run hybrid retrieval (RRF + optional rerank + diversity cap) + single-call LLM assessment.
 
@@ -1353,6 +1388,13 @@ def run_assessment(
     ``novelty_signals`` to the output while staying fully backward-compatible for
     text-only callers.
     """
+    def _emit(stage: str, status: str) -> None:
+        if callable(progress_callback):
+            try:
+                progress_callback(stage, status)
+            except Exception:
+                pass
+
     provider_label = provider or os.getenv("LLM_PROVIDER") or "gemini"
     active_collection = resolve_collection_name(collection, db_dir=VECTOR_DB_DIR)
     candidate_k = max(top_k * 2, 25)
@@ -1362,6 +1404,7 @@ def run_assessment(
     novelty_signals: dict[str, list[dict[str, Any]]] | None = None
     paper_facts_context = ""
     if pdf_path:
+        _emit("extract_facts", "running")
         t_facts = time.perf_counter()
         paper_facts = extract_or_load_facts(
             pdf_path,
@@ -1376,6 +1419,9 @@ def run_assessment(
             model_roles=model_roles,
             novelty_signals=novelty_signals,
         )
+        _emit("extract_facts", "done")
+    else:
+        _emit("extract_facts", "done")
 
     retrieval_query = idea
     if paper_facts is not None and _is_placeholder_idea(idea):
@@ -1396,6 +1442,7 @@ def run_assessment(
 
     # Fallback: if no paper_facts title exists and raw_idea is a descriptive filename
     # (like "Phase 2 Plagiarism Detection in arXiv.pdf"), ignore filler words and still keep it as a topic backup.
+    _emit("retrieval", "running")
     t_ret = time.perf_counter()
     from .agent_nodes import build_input_claims
 
@@ -1541,6 +1588,7 @@ def run_assessment(
 
     combined_evidence = diversify_evidence(reranked, top_k=top_k, max_per_paper=max_per_paper)
     print(f"[timing] retrieval: {time.perf_counter() - t_ret:.2f}s")
+    _emit("retrieval", "done")
 
     low_relevance_note = ""
     if use_openalex:
@@ -1572,6 +1620,7 @@ def run_assessment(
         f"-> kept {len(combined_evidence)} diversified evidence item(s) (max_per_paper={max_per_paper})."
     )
 
+    _emit("llm_assessment", "running")
     t_llm = time.perf_counter()
     combined = assess_all_llm(
         idea,
@@ -1582,11 +1631,13 @@ def run_assessment(
         model_roles=model_roles,
         include_traceability=False,
     )
+    _emit("llm_assessment", "done")
     claim_links_list: list[dict[str, Any]] = []
     traceability_summary = ""
     input_claims: list[dict[str, str]] = []
     evidence_facts: list[dict[str, Any]] = []
     if combined_evidence:
+        _emit("claim_traceability", "running")
         try:
             from .agent_nodes import assess_claim_traceability_llm
 
@@ -1604,11 +1655,14 @@ def run_assessment(
             if summary_notes:
                 traceability_summary = " ".join([*summary_notes, traceability_summary]).strip()
             print(f"[timing] traceability: {time.perf_counter() - t_trace:.2f}s")
+            _emit("claim_traceability", "done")
         except Exception as exc:
             print(f"[warn] Claim traceability skipped ({exc}).")
             traceability_summary = " ".join(n for n in (self_exclusion_note, low_relevance_note) if n)
+            _emit("claim_traceability", "error")
     else:
         traceability_summary = " ".join(n for n in (self_exclusion_note, low_relevance_note) if n)
+        _emit("claim_traceability", "done")
     print(f"[timing] assess_all_llm: {time.perf_counter() - t_llm:.2f}s")
 
     novelty_dict = combined.novelty.model_dump()
