@@ -16,8 +16,12 @@ venv/
 gpt_explore/dataset/papers/
 gpt_explore/dataset/extracted_text/
 
-# Generated vector database
+# Generated vector database and caches
 gpt_explore/storage/vector_db/
+gpt_explore/storage/fact_cache/
+gpt_explore/storage/cache/
+gpt_explore/storage/reports/
+gpt_explore/storage/reference_cache/
 # Research Paper Discovery module
 research_paper_discovery/data/papers/
 research_paper_discovery/~$*

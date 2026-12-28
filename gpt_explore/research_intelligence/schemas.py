@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -57,15 +57,58 @@ class NoveltyAssessment(BaseModel):
     unverified_claims: list[str] = Field(default_factory=list)
 
 
-class FeasibilityFactor(BaseModel):
-    """Assessment of a single execution feasibility factor."""
+class VerbatimSpan(BaseModel):
+    """Exact verbatim quote span pinned to an uploaded PDF or retrieved evidence paper."""
 
     model_config = ConfigDict(extra="forbid")
 
-    factor: Literal["data_availability", "compute_realism", "technical_risk", "evaluation_clarity"]
+    source: Literal["uploaded_pdf", "evidence_paper"]
+    ref_id: str = Field(..., min_length=1, description="Exact U#, P#, or paper_id reference.")
+    page: int | None = Field(default=None, description="1-based page number when known, else null.")
+    line_start: int | None = Field(
+        default=None,
+        description="1-based starting line number within the page/chunk when line breaks exist.",
+    )
+    line_end: int | None = Field(
+        default=None,
+        description="1-based ending line number within the page/chunk when line breaks exist.",
+    )
+    sentence_index: int | None = Field(
+        default=None,
+        description="1-based sentence index within an abstract/chunk when page numbers are unavailable.",
+    )
+    section: str = Field(default="", description="Section name when known.")
+    quote: str = Field(..., min_length=1, description="Exact verbatim line/substring from source text.")
+    verified: bool = Field(
+        default=False,
+        description="Set deterministically by Python substring verification (never trusted from LLM).",
+    )
+
+
+class FeasibilityFactor(BaseModel):
+    """Assessment of a single execution feasibility factor.
+
+    Polarity: for ``methodological_viability``, ``data_availability``, ``compute_realism``,
+    and ``evaluation_clarity``, ``high`` is favorable. For ``technical_risk``, ``low`` is
+    favorable (manageable risk) and ``high`` is unfavorable (severe risk).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    factor: Literal[
+        "methodological_viability",
+        "data_availability",
+        "compute_realism",
+        "technical_risk",
+        "evaluation_clarity",
+    ]
     rating: Literal["low", "medium", "high"]
     reasoning: str = Field(..., min_length=1)
     mitigation: str = Field(..., min_length=1)
+    supporting_spans: list[VerbatimSpan] = Field(
+        default_factory=list,
+        description="Exact verbatim quote spans supporting this factor's rating.",
+    )
 
 
 class FeasibilityAssessment(BaseModel):
@@ -115,8 +158,45 @@ class GapAssessment(BaseModel):
     )
 
 
+class ClaimEvidenceLink(BaseModel):
+    """Traceable link mapping one input claim (U#) to retrieved evidence facts (P#)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claim_id: str = Field(..., pattern=r"^U\d+$", description="Exact input claim ID (e.g., U1).")
+    evidence_ids: list[str] = Field(
+        default_factory=list,
+        description="Exact retrieved evidence fact IDs (e.g., P1, P4) referenced from input.",
+    )
+    relation: Literal[
+        "novel",
+        "incremental",
+        "overlaps",
+        "supported",
+        "contradicts",
+        "unverified",
+    ]
+    score_impact: Literal["positive", "neutral", "negative"]
+    rationale: str = Field(..., min_length=1)
+    supporting_spans: list[VerbatimSpan] = Field(
+        default_factory=list,
+        description="Exact verbatim quote spans from U# or P# backing this link.",
+    )
+
+
+class ClaimTraceabilityAssessment(BaseModel):
+    """Structured output schema for COMBINED_SYSTEM_PROMPT U# <-> P# traceability."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    overall_novelty_score: float = Field(..., ge=0.0, le=10.0)
+    overall_feasibility_score: float = Field(..., ge=0.0, le=10.0)
+    executive_summary: str = Field(..., min_length=1)
+    claim_evidence_links: list[ClaimEvidenceLink] = Field(default_factory=list)
+
+
 class CombinedResearchAssessment(BaseModel):
-    """Single-call combined assessment covering novelty, feasibility, research gaps, and comparison matrix."""
+    """Combined assessment covering novelty, feasibility, research gaps, matrix, and U#/P# traceability."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -129,4 +209,20 @@ class CombinedResearchAssessment(BaseModel):
             "Elicit-style paper comparison rows, each containing: "
             "paper_id, year, method, dataset, metric, limitation, overlap_level."
         ),
+    )
+    claim_evidence_links: list[ClaimEvidenceLink] = Field(
+        default_factory=list,
+        description="Auditable U# -> P# claim-to-evidence links produced by COMBINED_SYSTEM_PROMPT.",
+    )
+    traceability_summary: str = Field(
+        default="",
+        description="Executive synthesis grounded in U# and P# evidence.",
+    )
+    input_claims: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="Numbered input claims (U1, U2, ...) evaluated in claim_evidence_links.",
+    )
+    evidence_facts: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Numbered retrieved evidence facts (P1, P2, ...) tied to source paper_ids.",
     )

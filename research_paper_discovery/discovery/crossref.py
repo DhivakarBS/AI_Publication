@@ -1,43 +1,91 @@
+import os
+import re
 
+from dotenv import load_dotenv
 import requests
+
+load_dotenv()
 
 CROSSREF_API_URL = "https://api.crossref.org/works"
 BATCH_SIZE = 100
+DEFAULT_FROM_YEAR = 2018
+
+_STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+    "in", "into", "is", "it", "of", "on", "or", "that", "the", "this",
+    "to", "using", "via", "with",
+})
+
+
+def _extract_topic_terms(topic):
+    """Extract unique meaningful terms from the topic query (excluding stopwords)."""
+    tokens = re.findall(r"[a-z0-9]+", (topic or "").lower())
+    return list(dict.fromkeys(t for t in tokens if len(t) >= 2 and t not in _STOPWORDS))
+
+
+def _is_relevant_paper(paper, topic_terms):
+    """Require at least 2 meaningful topic terms (or all terms if query has < 2)."""
+    if not topic_terms:
+        return True
+    required = min(2, len(topic_terms))
+    title_list = paper.get("title") or []
+    title = title_list[0] if title_list else ""
+    abstract = paper.get("abstract") or ""
+    haystack = re.sub(r"<[^>]+>", " ", f"{title} {abstract}").lower()
+    haystack_tokens = set(re.findall(r"[a-z0-9]+", haystack))
+    matches = sum(1 for term in topic_terms if term in haystack_tokens)
+    return matches >= required
+
+
+def _extract_pdf_url(paper):
+    """Return a Crossref link ONLY if content-type is application/pdf or URL ends in .pdf."""
+    for link in paper.get("link") or []:
+        if not isinstance(link, dict):
+            continue
+        url = (link.get("URL") or "").strip()
+        ctype = (link.get("content-type") or "").strip().lower()
+        if not url:
+            continue
+        if ctype == "application/pdf" or url.lower().split("?", 1)[0].endswith(".pdf"):
+            return url
+    return None
 
 
 def search_papers(topic, limit=500, start_year=None, end_year=None):
 
     all_results = []
     cursor = "*"
+    topic_terms = _extract_topic_terms(topic)
 
     params = {
         "query.bibliographic": topic,
-        "rows": BATCH_SIZE
+        "rows": BATCH_SIZE,
+        "sort": "relevance",
     }
 
     filters = []
 
     if start_year and end_year:
-        filters.append(
-            f"from-pub-date:{start_year}-01-01"
-        )
-        filters.append(
-            f"until-pub-date:{end_year}-12-31"
-        )
+        filters.append(f"from-pub-date:{start_year}-01-01")
+        filters.append(f"until-pub-date:{end_year}-12-31")
     elif start_year:
-        filters.append(
-            f"from-pub-date:{start_year}-01-01"
-        )
+        filters.append(f"from-pub-date:{start_year}-01-01")
     elif end_year:
-        filters.append(
-            f"until-pub-date:{end_year}-12-31"
-        )
+        filters.append(f"until-pub-date:{end_year}-12-31")
+    else:
+        # Restrict unconstrained searches to recent years for modern CS/AI relevance.
+        filters.append(f"from-pub-date:{DEFAULT_FROM_YEAR}-01-01")
 
     if filters:
         params["filter"] = ",".join(filters)
 
+    mailto = (os.getenv("CROSSREF_MAILTO") or os.getenv("OPENALEX_EMAIL") or "").strip()
     headers = {
-        "User-Agent": "ResearchPaperDiscovery/1.0"
+        "User-Agent": (
+            f"ResearchPaperDiscovery/1.0 (mailto:{mailto})"
+            if mailto
+            else "ResearchPaperDiscovery/1.0"
+        )
     }
 
     while len(all_results) < limit:
@@ -61,18 +109,21 @@ def search_papers(topic, limit=500, start_year=None, end_year=None):
             if not batch:
                 break
 
-            all_results.extend(batch)
+            relevant_batch = [
+                item for item in batch
+                if _is_relevant_paper(item, topic_terms)
+            ]
+            all_results.extend(relevant_batch)
 
             print(
-                f"Crossref batch: "
-                f"{len(batch)} records retrieved"
+                f"Crossref batch: {len(batch)} retrieved, "
+                f"{len(relevant_batch)} relevant kept"
             )
 
             if len(batch) < BATCH_SIZE:
                 break
 
             next_cursor = message.get("next-cursor")
-
             if not next_cursor:
                 break
 
@@ -133,7 +184,7 @@ def format_crossref_paper(paper):
         "venue": venue,
         "is_oa": None,
         "oa_status": None,
-        "pdf_url": None,
+        "pdf_url": _extract_pdf_url(paper),
         "landing_page_url": paper.get("URL"),
         "abstract": paper.get("abstract")
     }
